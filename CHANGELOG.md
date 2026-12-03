@@ -14,6 +14,20 @@
 - 菜单 nil target 禁用状态、PDF sheet 附着等需真实焦点环境的验证尚未覆盖（SwiftUI Commands 焦点读取无法用普通 XCTest 可靠覆盖），待补最小 UI harness
 - 双窗口/多目录/最小化/全屏/关闭最后窗口重开等人工回归矩阵未执行，需 GUI 环境验证
 
+## [2.4.13] - 2026-12-03
+
+### 新增
+
+- **侧边栏文件右键菜单新增「复制文件」**：在文件树右键菜单的「复制路径」下方新增「复制文件」（`doc.on.clipboard`），通过 `NSPasteboard.writeObjects` 写入标准化文件 URL 对象（`NSURL`），效果与在 Finder 中复制文件一致，可直接粘贴到其他目录或作为邮件/聊天附件；同步支持简体中文（复制文件）、繁体中文（複製檔案）与英文（Copy File）。
+
+### 修复
+
+- **空目录右键菜单分流**：修正 `FileNodeRow` 在目录无子项进入 `else` 分支时误显示文件右键菜单的问题，现按 `node.isDirectory` 正确分流至目录或文件右键菜单。
+
+### 测试
+
+- 全部 368 个单元测试通过，新增 `SidebarCopyFileTests`（6 个用例，覆盖三语言本地化、Finder 兼容剪贴板写入、清理旧剪贴板内容、Unicode/空格/特殊字符路径、文件符号链接及缺失/非文件 URL 保护）；`scripts/tests/homebrew-cask-sync-test.sh` 40 项全部通过。
+
 ## [2.4.12] - 2026-11-27
 
 ### 修复
