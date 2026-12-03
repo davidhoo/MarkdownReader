@@ -356,7 +356,13 @@ struct FileNodeRow: View {
             .buttonStyle(.plain)
             .contentShape(Rectangle())
             .listRowBackground(selectionBackground)
-            .contextMenu { fileContextMenu }
+            .contextMenu {
+                if node.isDirectory {
+                    directoryContextMenu
+                } else {
+                    fileContextMenu
+                }
+            }
         }
     }
 
@@ -410,7 +416,7 @@ struct FileNodeRow: View {
 
     // MARK: - 文件右键菜单
 
-    /// 文件的右键菜单：重新加载、复制路径、在访达中打开、新建文档、重命名、移动到、删除
+    /// 文件的右键菜单：重新加载、复制路径、复制文件、在访达中打开、新建文档、重命名、移动到、删除
     @ViewBuilder
     private var fileContextMenu: some View {
         // 重新加载：仅对当前打开且被外部修改的文件可用
@@ -430,6 +436,11 @@ struct FileNodeRow: View {
             pasteboard.setString(node.path.path, forType: .string)
         } label: {
             Label(L10n.tr(.contextMenuCopyPath, language: language), systemImage: "doc.on.doc")
+        }
+        Button {
+            fileTreeViewModel.copyFileToPasteboard(node.path)
+        } label: {
+            Label(L10n.tr(.contextMenuCopyFile, language: language), systemImage: "doc.on.clipboard")
         }
         Divider()
         Button {

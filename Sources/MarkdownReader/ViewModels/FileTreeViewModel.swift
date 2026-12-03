@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import MarkdownReaderKit
 
@@ -362,6 +363,22 @@ final class FileTreeViewModel {
     }
 
     // MARK: - 右键菜单操作
+
+    /// 将文件写入剪贴板，效果等价于在 Finder 中复制文件（可粘贴到其他目录或作为邮件附件）。
+    /// - Parameters:
+    ///   - url: 目标文件 URL
+    ///   - pasteboard: 目标剪贴板（默认为系统通用剪贴板，测试时可传入隔离实例）
+    /// - Returns: 是否成功写入剪贴板
+    @discardableResult
+    func copyFileToPasteboard(_ url: URL, pasteboard: NSPasteboard = .general) -> Bool {
+        guard url.isFileURL else { return false }
+        let standardizedURL = url.standardizedFileURL
+        guard (try? FileManager.default.attributesOfItem(atPath: standardizedURL.path)) != nil else {
+            return false
+        }
+        pasteboard.clearContents()
+        return pasteboard.writeObjects([standardizedURL as NSURL])
+    }
 
     /// 在指定目录下新建 Markdown 文件（右键菜单用，与工具栏逻辑一致）
     /// - Parameter directory: 目标目录 URL

@@ -194,6 +194,7 @@ public enum L10n {
         case contextMenuDelete
         case contextMenuReload
         case contextMenuCopyPath
+        case contextMenuCopyFile
 
         // 右键菜单 - 对话框
         case contextMenuOpenInFinder
@@ -421,6 +422,7 @@ public enum L10n {
         .contextMenuDelete: "Move to Trash",
         .contextMenuReload: "Reload",
         .contextMenuCopyPath: "Copy Path",
+        .contextMenuCopyFile: "Copy File",
         .contextMenuOpenInFinder: "Reveal in Finder",
         .renameTitle: "Rename",
         .renameMessage: "Enter a new name for \"{name}\":",
@@ -630,6 +632,7 @@ public enum L10n {
         .contextMenuDelete: "移到废纸篓",
         .contextMenuReload: "重新加载",
         .contextMenuCopyPath: "复制路径",
+        .contextMenuCopyFile: "复制文件",
         .contextMenuOpenInFinder: "在访达中打开",
         .renameTitle: "重命名",
         .renameMessage: "输入「{name}」的新名称：",
@@ -839,6 +842,7 @@ public enum L10n {
         .contextMenuDelete: "移到垃圾桶",
         .contextMenuReload: "重新載入",
         .contextMenuCopyPath: "複製路徑",
+        .contextMenuCopyFile: "複製檔案",
         .contextMenuOpenInFinder: "在 Finder 中打開",
         .renameTitle: "重新命名",
         .renameMessage: "輸入「{name}」的新名稱：",
