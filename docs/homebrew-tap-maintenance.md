@@ -2,40 +2,23 @@
 
 本文件说明自建 Tap `davidhoo/homebrew-markdownreader` 如何跟随正式发布更新。
 
-**硬性要求：每次正式发布新版本后，必须同步更新 `homebrew-markdownreader`。**  
-漏掉这一步，Homebrew 用户会一直停在旧版。常规路径是跑 `./release-local.sh X.Y.Z`——脚本在 GitHub Release 公开后会自动同步 Cask；不要只发 GitHub Release 就收工。
+正式发布必须同步更新 Cask。工作流使用从公开 Release 下载并验证过的 DMG 计算 SHA-256。
 
 ## 前提
 
 - Tap 仓库：`davidhoo/homebrew-markdownreader`，默认分支 `main`，含 `Casks/markdownreader.rb` 与 `README.md`。
-- 发布所用 `gh` 账号对 Tap 仓库具有 `repo` 写权限（与创建 GitHub Release 的权限要求一致）。
+- 在 Tap 仓库配置可写 Deploy Key，对应私钥保存在 MarkdownReader 的 `release` 环境密钥 `HOMEBREW_TAP_DEPLOY_KEY` 中。GitHub Release 使用本仓库的临时令牌。
 - Cask 始终指向 GitHub Release 的 `MarkdownReader.dmg`，使用真实 `sha256`，禁止 `:no_check`。
 - 不增加 `preflight`/`postflight`/`zap`/`binary`，不执行 `xattr`、`spctl`、`sudo` 或任何自动移除隔离属性的操作。
 - Cask 声明 `auto_updates true`（承认应用既有更新能力），用户强制由 Homebrew 升级时使用 `--greedy`。
 
-## 每次发布（必做）
+## 每次发布
 
-1. 按现有流程打 tag 并发布：
+按[发布说明](branching-strategy.md)推送版本标签。GitHub Actions 在公开之前运行 `scripts/release-tap.sh check`，通过只读克隆和模拟推送检查权限。公开后 `scripts/release-tap.sh sync` 仅修改 Cask 的版本和哈希，推送到 main，重新获取远端提交并校验两项字段。
 
-   ```bash
-   ./release-local.sh X.Y.Z
-   ```
+如果 Release 已公开但 Tap 步骤失败，修复权限或网络后重跑该标签的工作流。它会从公开附件重新取得哈希，跳过相同内容，拒绝向旧版本回退。不要重新编译并替换公开的 DMG。
 
-   脚本在 Release 公开后会：
-   - 计算本地 `MarkdownReader.dmg` 的 SHA-256
-   - 更新 Tap 中 `Casks/markdownreader.rb` 的 `version` 与 `sha256`
-   - 回读远端 Cask 校验
-   - **Tap 同步成功前不会打印发布成功横幅**（`set -e` 下同步失败会使整个 release 命令失败）
-
-2. 用户获取该版本：
-
-   ```bash
-   brew update && brew upgrade --cask --greedy markdownreader
-   ```
-
-若 GitHub Release 已公开，但 Tap 同步因权限、网络、Cask 形状或校验失败而退出：Release 仍然有效，但本次命令不算端到端成功。修好问题后再次运行同一个 `./release-local.sh X.Y.Z`（会 `--clobber` 上传并重新同步 Tap）。
-
-手工只改 Cask 的 version/SHA **不是**常规流程；仅在自动同步不可用时作应急手段，并随后修通 `release-local.sh`。
+用户获取更新可执行 `brew update && brew upgrade --cask --greedy markdownreader`。
 
 ## 应急手工更新（仅自动同步失败时）
 
