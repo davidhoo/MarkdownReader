@@ -158,6 +158,27 @@ final class ReaderIntegrationTests: XCTestCase {
         }
     }
 
+    func testSourceTextRemainsVisibleAcrossAppearanceChanges() throws {
+        let search = TextViewSearchRef()
+        func editor(_ colors: ThemeColors) -> SyntaxHighlightedEditor {
+            SyntaxHighlightedEditor(content: .constant("Plain text"), themeColors: colors,
+                                    isActive: true, searchRef: search)
+        }
+        let host = NSHostingView(rootView: editor(.from(PresetThemes.defaultTheme(for: .light))))
+        host.frame = NSRect(x: 0, y: 0, width: 700, height: 400)
+        for scheme in [ThemeType.light, .dark, .light] {
+            let colors = ThemeColors.from(PresetThemes.defaultTheme(for: scheme))
+            host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            host.rootView = editor(colors)
+            host.layoutSubtreeIfNeeded()
+            let view = try XCTUnwrap(search.textView)
+            XCTAssertEqual(view.string, "Plain text")
+            let ink = try XCTUnwrap(view.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
+            XCTAssertGreaterThan(ink.alphaComponent, 0.5)
+            XCTAssertGreaterThan(abs(ink.perceivedBrightness - colors.surface.nsColor.perceivedBrightness), 0.3)
+        }
+    }
+
     func testHiddenEditorDefersStylingUntilActive() async throws {
         let reader = Reader()
         let colors = ThemeColors.from(PresetThemes.defaultTheme(for: .light))

@@ -1,6 +1,6 @@
 #!/bin/bash
 # 一键构建 + 打包 MarkdownReader.dmg (Apple Silicon / arm64 only)
-# 用法: ./package.sh [-d|--distribution]
+# 用法: ./package.sh [-d|--distribution] [--identity NAME] [--version X.Y.Z]
 #   --distribution  启用分发模式签名（需 Developer ID 证书 + 公证）
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -8,6 +8,8 @@ cd "$(dirname "$0")"
 APP_NAME="MarkdownReader"
 DISTRIBUTION=false
 ARCH="arm64"
+IDENTITY=""
+VERSION=""
 
 build_dmg() {
     local DMG_NAME="MarkdownReader.dmg"
@@ -19,6 +21,8 @@ build_dmg() {
 
     # 1. 构建并签名
     local BUILD_ARGS=(--release --sign)
+    if [[ -n "$IDENTITY" ]]; then BUILD_ARGS+=("$IDENTITY"); fi
+    if [[ -n "$VERSION" ]]; then BUILD_ARGS+=(--version "$VERSION"); fi
     if $DISTRIBUTION; then
         BUILD_ARGS+=(--distribution)
     fi
@@ -36,7 +40,7 @@ build_dmg() {
     rm -f "$DMG_NAME"
 
     # 优先使用 create-dmg（支持设置卷图标、窗口布局等）
-    if command -v create-dmg &>/dev/null; then
+    if [[ "${GITHUB_ACTIONS:-}" != true ]] && command -v create-dmg &>/dev/null; then
         echo "📦 使用 create-dmg 打包 DMG..."
         CREATE_DMG_ARGS=(
             --volname "Markdown Reader"
@@ -51,7 +55,7 @@ build_dmg() {
         fi
         create-dmg "${CREATE_DMG_ARGS[@]}" "$DMG_NAME" "${APP_NAME}.app"
     else
-        echo "📦 create-dmg 未安装，使用 hdiutil 打包（DMG 将无自定义图标和布局）..."
+        echo "📦 使用 hdiutil 打包（DMG 将无自定义图标和布局）..."
         echo "   💡 提示：运行 brew install create-dmg 可获得更好的 DMG 打包效果"
         STAGING=$(mktemp -d)
         trap "rm -rf '$STAGING'" EXIT
@@ -80,7 +84,7 @@ build_dmg() {
     # 6. 验证
     echo "🔍 验证构建结果..."
     file "${APP_NAME}.app/Contents/MacOS/${APP_NAME}"
-    codesign --verify --deep --strict "${APP_NAME}.app" 2>&1 || true
+    codesign --verify --deep --strict "${APP_NAME}.app"
 
     echo ""
     echo "✅ ${DMG_NAME} 已生成"
@@ -93,6 +97,8 @@ build_dmg() {
 while [[ $# -gt 0 ]]; do
     case $1 in
         -d|--distribution) DISTRIBUTION=true ;;
+        --identity) IDENTITY="${2:?Missing identity}"; shift ;;
+        --version) VERSION="${2:?Missing version}"; shift ;;
         *) echo "未知选项: $1"; exit 1 ;;
     esac
     shift

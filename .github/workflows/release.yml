@@ -1,221 +1,107 @@
-name: Release
+name: Release macOS
+run-name: "${{ github.ref_name }} · ${{ (github.event_name == 'push' || inputs.publish) && 'Publish' || 'Verify only' }}"
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*.*.*']
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Version (e.g. v1.0.0)'
-        required: true
-        type: string
-      use_ci_build:
-        description: 'Use CI build instead of local build upload (NOT recommended: CI builds have invisible text bug)'
-        required: false
+      publish:
+        description: Publish the selected version tag after verification
         type: boolean
         default: false
 
-env:
-  SCHEME: MarkdownReader
-  PRODUCT_NAME: MarkdownReader
-  BUNDLE_ID: com.markdownreader.app
-
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: markdownreader-macos-release
+  cancel-in-progress: false
 
 jobs:
-  # 默认模式：CI 仅创建 draft release 占位，等待本地 release-local.sh 上传产物
-  # 推送 tag 后执行: ./release-local.sh 构建并上传，然后 gh release edit --draft=false 发布
-  create-release:
-    name: Create Release (await local upload)
-    if: ${{ !inputs.use_ci_build }}
-    runs-on: ubuntu-latest
-
+  release:
+    if: >-
+      github.repository == 'davidhoo/MarkdownReader' && !github.event.deleted &&
+      (github.ref_type == 'tag' ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.publish))
+    runs-on: macos-26
+    environment: release
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      PUBLISH: ${{ github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish) }}
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Determine version
-        id: version
+      - name: Check release commit, version and notes
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            TAG="${{ inputs.version }}"
-          else
-            TAG="${{ github.ref_name }}"
-          fi
-          VERSION="${TAG#v}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          bash scripts/release.sh check
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift --version
 
-      - name: Validate CHANGELOG
+      - name: Test release build and Cask tooling
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          TAG="${{ steps.version.outputs.tag }}"
-          if [ ! -f CHANGELOG.md ]; then
-            echo "❌ CHANGELOG.md not found!"
-            exit 1
-          fi
-          if ! grep -q "\\[$VERSION\\]" CHANGELOG.md && ! grep -q "\\[$TAG\\]" CHANGELOG.md; then
-            echo "❌ CHANGELOG.md does not contain version $VERSION or $TAG"
-            exit 1
-          fi
-          echo "✅ CHANGELOG.md validated for version $VERSION"
+          bash scripts/tests/homebrew-cask-sync-test.sh
+          bash scripts/tests/release-test.sh
+          swift test -c release --disable-automatic-resolution
 
-      - name: Create draft release
+      - name: Import Apple Development identity into a temporary keychain
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          VERSION="${{ steps.version.outputs.version }}"
+          set -euo pipefail
+          : "${P12_BASE64:?Missing certificate}" "${P12_PASSWORD:?Missing password}" "${SIGN_IDENTITY:?Missing identity}"
+          [[ "$SIGN_IDENTITY" == 'Apple Development: '* ]] || exit 1
+          umask 077
+          keychain="$RUNNER_TEMP/reader.keychain-db"
+          password="$(openssl rand -hex 32)"
+          echo "::add-mask::$password"
+          trap 'rm -f "$RUNNER_TEMP/reader.p12"' EXIT
+          printf '%s' "$P12_BASE64" | base64 -D > "$RUNNER_TEMP/reader.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 5400 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/reader.p12" -P "$P12_PASSWORD" -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security find-identity -v -p codesigning "$keychain" | grep -F -- "\"$SIGN_IDENTITY\"" >/dev/null
 
-          cat > /tmp/release-body.md << 'BODY'
-          ## 安装说明
-
-          1. 下载 `.dmg` 文件，双击打开
-          2. 将 **Markdown Reader** 拖入 **Applications** 文件夹
-          3. 首次打开时，macOS 可能提示「无法验证开发者」：
-             - 打开 **系统设置 > 隐私与安全性**
-             - 找到被阻止的 app，点击 **仍要打开**
-             - 或在终端运行：`xattr -cr /Applications/MarkdownReader.app`
-          4. 也可以直接右键点击 app → 选择 **打开**
-
-          ---
-
-          BODY
-
-          if [ -f "docs/releases/release-notes-${TAG}.md" ]; then
-            cat "docs/releases/release-notes-${TAG}.md" >> /tmp/release-body.md
-          elif [ -f "CHANGELOG.md" ]; then
-            awk -v ver="$VERSION" '
-              /^## \[/ && section { exit }
-              /^## \[/ && $0 ~ "\\[" ver "\\]" { section = 1 }
-              section { print }
-            ' CHANGELOG.md >> /tmp/release-body.md
-          fi
-
-          gh release create "$TAG" \
-            --title "$TAG" \
-            --draft \
-            --notes-file /tmp/release-body.md
-
-          echo "✅ Draft release $TAG created"
-          echo "   上传本地构建: ./release-local.sh $VERSION"
-          echo "   发布: gh release edit $TAG --draft=false"
-
-  # CI 构建作为后备（已知问题：CI 构建的编辑模式文字可能不可见）
-  ci-build:
-    name: Build & Release (CI fallback)
-    if: ${{ inputs.use_ci_build }}
-    runs-on: macos-15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Determine version
-        id: version
-        run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            TAG="${{ inputs.version }}"
-          else
-            TAG="${{ github.ref_name }}"
-          fi
-          VERSION="${TAG#v}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Validate CHANGELOG
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          TAG="${{ steps.version.outputs.tag }}"
-          if [ ! -f CHANGELOG.md ]; then
-            echo "❌ CHANGELOG.md not found!"
-            exit 1
-          fi
-          if ! grep -q "\\[$VERSION\\]" CHANGELOG.md && ! grep -q "\\[$TAG\\]" CHANGELOG.md; then
-            echo "❌ CHANGELOG.md does not contain version $VERSION or $TAG"
-            exit 1
-          fi
-          echo "✅ CHANGELOG.md validated for version $VERSION"
-
-      - name: Install create-dmg
-        run: brew install create-dmg
-
-      - name: Build & Package App
-        run: |
-          ./build-app.sh --release --sign
-
-      - name: Create DMG
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          DMG_NAME="${{ env.PRODUCT_NAME }}-$VERSION.dmg"
-          rm -f "$DMG_NAME"
-
-          create-dmg \
-            --volname "${{ env.PRODUCT_NAME }} $VERSION" \
-            --volicon "${{ env.PRODUCT_NAME }}.app/Contents/Resources/AppIcon.icns" \
-            --window-pos 200 120 \
-            --window-size 600 400 \
-            --icon-size 100 \
-            --icon "${{ env.PRODUCT_NAME }}.app" 175 190 \
-            --app-drop-link 425 190 \
-            "$DMG_NAME" \
-            "${{ env.PRODUCT_NAME }}.app"
-
-          VOLICON="${{ env.PRODUCT_NAME }}.app/Contents/Resources/AppIcon.icns"
-          if [ -f "$VOLICON" ]; then
-            swiftc scripts/seticon.swift -o /tmp/seticon
-            /tmp/seticon "$VOLICON" "$DMG_NAME"
-          fi
-
-          echo "dmg_name=$DMG_NAME" >> "$GITHUB_ENV"
-
-      - name: Create ZIP
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          ZIP_NAME="${{ env.PRODUCT_NAME }}-$VERSION.zip"
-          zip -r "$ZIP_NAME" "${{ env.PRODUCT_NAME }}.app"
-          echo "zip_name=$ZIP_NAME" >> "$GITHUB_ENV"
-
-      - name: Create GitHub Release
+      - name: Build, sign and verify app, Quick Look, DMG and ZIP
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: bash scripts/release.sh build
+
+      - name: Remove signing material
+        if: always()
         run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          VERSION="${{ steps.version.outputs.version }}"
-          DMG_NAME="${{ env.PRODUCT_NAME }}-$VERSION.dmg"
-          ZIP_NAME="${{ env.PRODUCT_NAME }}-$VERSION.zip"
+          rm -f "$RUNNER_TEMP/reader.p12"
+          keychain="$RUNNER_TEMP/reader.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
 
-          cat > /tmp/release-body.md << 'BODY'
-          ## 安装说明
+      - name: Check Homebrew Tap access without writing
+        env:
+          TAP_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: bash scripts/release-tap.sh check
 
-          1. 下载 `.dmg` 文件，双击打开
-          2. 将 **Markdown Reader** 拖入 **Applications** 文件夹
-          3. 首次打开时，macOS 可能提示「无法验证开发者」：
-             - 打开 **系统设置 > 隐私与安全性**
-             - 找到被阻止的 app，点击 **仍要打开**
-             - 或在终端运行：`xattr -cr /Applications/MarkdownReader.app`
-          4. 也可以直接右键点击 app → 选择 **打开**
+      - name: Verify draft assets, publish and check latest
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: bash scripts/release.sh publish
 
-          ---
-
-          BODY
-
-          if [ -f "docs/releases/release-notes-${TAG}.md" ]; then
-            cat "docs/releases/release-notes-${TAG}.md" >> /tmp/release-body.md
-          elif [ -f "CHANGELOG.md" ]; then
-            awk -v ver="$VERSION" '
-              /^## \[/ && section { exit }
-              /^## \[/ && $0 ~ "\\[" ver "\\]" { section = 1 }
-              section { print }
-            ' CHANGELOG.md >> /tmp/release-body.md
-          fi
-
-          gh release create "$TAG" \
-            --title "$TAG" \
-            --notes-file /tmp/release-body.md \
-            "$DMG_NAME" \
-            "$ZIP_NAME"
-
-          echo "✅ GitHub Release $TAG created"
+      - name: Update and re-read Homebrew Cask
+        if: env.PUBLISH == 'true'
+        env:
+          TAP_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: bash scripts/release-tap.sh sync

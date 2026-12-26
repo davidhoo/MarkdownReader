@@ -1,8 +1,8 @@
 #!/bin/bash
 # 构建 MarkdownReader.app (Apple Silicon / arm64 only)
 # 用法: ./build-app.sh [-r|--release] [-s|--sign [IDENTITY]] [-d|--distribution] [--output PATH.app] [--version X.Y.Z]
-#   --sign       签名 .app（非分发模式自动使用 ad-hoc 签名，可分享给他人）
-#   --sign ID    分发模式下使用指定签名身份（如 "Developer ID Application: xxx"）
+#   --sign       自动选择本机身份，没有时使用 ad-hoc
+#   --sign ID    使用指定签名身份（如 "Developer ID Application: xxx"）
 #   -d           分发模式：启用 hardened runtime + timestamp（需 Developer ID 证书 + 公证）
 #   --version    显式写入 Info.plist 版本（发布脚本在打 tag 前必须传入，避免沿用旧 tag）
 
@@ -94,6 +94,7 @@ cleanup() {
 }
 trap cleanup EXIT
 BUILD_ARGS=(-c "$CONFIG" --arch "$ARCH" --scratch-path "$PACKAGE_BUILD_DIR")
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then BUILD_ARGS+=(--disable-automatic-resolution); fi
 # --target 不是可重复参数；主产品必须独立构建并链接，QL 单独编译。
 swift build "${BUILD_ARGS[@]}" --product "$APP_NAME"
 swift build "${BUILD_ARGS[@]}" --target MarkdownReaderQL
@@ -387,11 +388,7 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
 
     echo ""
     echo "✅ ${APP_NAME}.app 已签名: ${APP_BUNDLE}"
-    if $DISTRIBUTION; then
-        echo "   签名身份: ${SIGN_IDENTITY}"
-    else
-        echo "   签名身份: ad-hoc (-)"
-    fi
+    echo "   签名身份: ${SIGN_IDENTITY}"
     if ! $DISTRIBUTION; then
         echo ""
         echo "   📋 分享给他人时，对方需要："
