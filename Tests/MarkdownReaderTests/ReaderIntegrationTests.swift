@@ -175,7 +175,16 @@ final class ReaderIntegrationTests: XCTestCase {
             XCTAssertEqual(view.string, "Plain text")
             let ink = try XCTUnwrap(view.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
             XCTAssertGreaterThan(ink.alphaComponent, 0.5)
-            XCTAssertGreaterThan(abs(ink.perceivedBrightness - colors.surface.nsColor.perceivedBrightness), 0.3)
+            // Both modules expose color helpers. Resolve colors here explicitly so
+            // the test remains independent of their overlapping extensions.
+            func brightness(_ color: NSColor) throws -> CGFloat {
+                let rgb = try XCTUnwrap(color.usingColorSpace(.sRGB))
+                return 0.299 * rgb.redComponent + 0.587 * rgb.greenComponent + 0.114 * rgb.blueComponent
+            }
+            let foregroundBrightness = try brightness(ink)
+            let backgroundBrightness = try brightness(NSColor(colors.surface))
+            let contrast = abs(foregroundBrightness - backgroundBrightness)
+            XCTAssertGreaterThan(contrast, 0.3)
         }
     }
 

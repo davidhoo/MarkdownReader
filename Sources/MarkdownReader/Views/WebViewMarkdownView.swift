@@ -1058,10 +1058,10 @@ private struct DocumentContentEventsModifier: ViewModifier {
     let contentVersion: Int
     let fileURL: URL?
     let isRenderedMode: Bool
-   let scrollToLine: DocumentViewModel.SourceScrollRequest?
-  let scrollTransfer: ScrollTransfer?
-  let renderedCaptureRequest: UUID?
-  let pageIsLoading: Bool
+    let scrollToLine: DocumentViewModel.SourceScrollRequest?
+    let scrollTransfer: ScrollTransfer?
+    let renderedCaptureRequest: UUID?
+    let pageIsLoading: Bool
     let themeCSS: String
     let contentPadding: CGFloat
     let maxContentWidthFollowsWindow: Bool
@@ -1074,10 +1074,10 @@ private struct DocumentContentEventsModifier: ViewModifier {
     /// 按变更种类走渲染闸门：`.content` 仅 Rendered 请求；`.fileURL`/`.contentVersion`/
     /// `.displayScale` 始终请求（预热隐藏 WebView）；`.displayMode` 仅进入 Rendered 请求。
     let onRequestRenderIfNeeded: (WebViewRenderChange) -> Void
-   let onScrollToLineChange: (DocumentViewModel.SourceScrollRequest?) -> Void
-  let onScrollTransferChange: (ScrollTransfer?) -> Void
-  let onRenderedCaptureRequest: () -> Void
-  let onLoadingChange: (Bool) -> Void
+    let onScrollToLineChange: (DocumentViewModel.SourceScrollRequest?) -> Void
+    let onScrollTransferChange: (ScrollTransfer?) -> Void
+    let onRenderedCaptureRequest: () -> Void
+    let onLoadingChange: (Bool) -> Void
     let onUpdateThemeCSS: (String) -> Void
     let onUpdateContentPadding: (CGFloat) -> Void
     let onUpdateMaxContentWidth: (Bool) -> Void
@@ -1085,7 +1085,8 @@ private struct DocumentContentEventsModifier: ViewModifier {
     let onSetSearchCurrent: (Int) -> Void
 
     func body(content: Content) -> some View {
-        content
+        // 分段约束 SwiftUI 类型推断，兼容 macOS 26 runner 的 Swift 编译器。
+        let renderEvents = content
             // 纯内容变更：仅 Rendered 时请求渲染；Raw 编辑期闸门否决，隐藏 WebView 保持快照。
             .onChange(of: self.content) { _, _ in onRequestRenderIfNeeded(.content) }
             .onChange(of: contentVersion) { _, _ in onRequestRenderIfNeeded(.contentVersion) }
@@ -1100,17 +1101,21 @@ private struct DocumentContentEventsModifier: ViewModifier {
                 }
                 onRequestRenderIfNeeded(.displayMode)
             }
-           .onChange(of: scrollToLine) { _, newValue in onScrollToLineChange(newValue) }
-         .onChange(of: scrollTransfer) { _, newValue in onScrollTransferChange(newValue) }
-         .onChange(of: renderedCaptureRequest) { _, _ in onRenderedCaptureRequest() }
-          .onChange(of: pageIsLoading) { _, isLoading in onLoadingChange(isLoading) }
+        let scrollEvents = renderEvents
+            .onChange(of: scrollToLine) { _, newValue in onScrollToLineChange(newValue) }
+            .onChange(of: scrollTransfer) { _, newValue in onScrollTransferChange(newValue) }
+            .onChange(of: renderedCaptureRequest) { _, _ in onRenderedCaptureRequest() }
+            .onChange(of: pageIsLoading) { _, isLoading in onLoadingChange(isLoading) }
+        let appearanceEvents = scrollEvents
             .onChange(of: themeCSS) { _, _ in onUpdateThemeCSS(themeCSS) }
             .onChange(of: contentPadding) { _, newValue in onUpdateContentPadding(newValue) }
             .onChange(of: maxContentWidthFollowsWindow) { _, newValue in onUpdateMaxContentWidth(newValue) }
+        let searchEvents = appearanceEvents
             .onChange(of: searchQuery) { _, _ in onUpdateSearchHighlight() }
             .onChange(of: searchCaseSensitive) { _, _ in onUpdateSearchHighlight() }
             .onChange(of: searchWholeWord) { _, _ in onUpdateSearchHighlight() }
             .onChange(of: searchCurrentIndex) { _, newValue in onSetSearchCurrent(newValue) }
+        return searchEvents
             // 屏幕倍率变化需重载注入对应缓存图标 CSS 变量，始终请求，与模式无关。
             .onChange(of: displayScale) { _, _ in onRequestRenderIfNeeded(.contentVersion) }
             .onChange(of: diagramEngine) { _, _ in onRequestRenderIfNeeded(.diagramEngine) }
