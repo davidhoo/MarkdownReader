@@ -42,8 +42,16 @@ final class WindowUndoStore {
         return manager
     }
 
+    var managerCount: Int { managers.count }
+
     /// 切换活跃文件，更新 undo 菜单目标。
     func switchFile(to url: URL?) {
+        // 纯阅读不需要为浏览过的每个文件持有空管理器。保留分组中、撤销和重做的历史。
+        if let old = activeFileURL, old != url, let manager = managers[old],
+           manager.groupingLevel == 0, !manager.canUndo, !manager.canRedo,
+           !manager.isUndoing, !manager.isRedoing {
+            managers.removeValue(forKey: old)
+        }
         activeFileURL = url
         if let url, managers[url] == nil {
             let manager = UndoManager()

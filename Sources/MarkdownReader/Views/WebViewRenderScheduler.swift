@@ -7,13 +7,32 @@ import MarkdownReaderKit
 /// 不包含主题、padding、查找或缩放——这些继续走独立的局部 JavaScript 更新，
 /// 不应被误升级为完整页面重载。详见
 /// `docs/plans/2026-08-12-webview-render-trigger-coalescing-design.md`。
-struct WebViewRenderSnapshot: Equatable {
+struct WebViewRenderSnapshot: Equatable, Sendable {
     let fileURL: URL?
     let content: String
     let contentVersion: Int
     /// 图表引擎属于页面壳（加载哪一份脚本），变化必须整页重载。
     /// 默认 Mermaid.js，让未显式传入的调用保持原有快照语义。
     var diagramEngine: DiagramRenderEngine = .mermaid
+}
+
+/// 单窗口串行解析。切换文件时已在执行的同步解析可以完成，但取消的排队请求不再开工。
+actor WebViewRenderWorker {
+    struct Output: Sendable {
+        let generation: UInt
+        let snapshot: WebViewRenderSnapshot
+        let result: MarkdownHTMLService.RenderResult
+        let requirements: MarkdownHTMLService.MarkdownRuntimeRequirements
+    }
+
+    func prepare(_ snapshot: WebViewRenderSnapshot, generation: UInt) -> Output? {
+        guard !Task.isCancelled else { return nil }
+        let result = MarkdownHTMLService.render(
+            snapshot.content, baseURL: snapshot.fileURL?.deletingLastPathComponent()
+        )
+        guard !Task.isCancelled else { return nil }
+        return Output(generation: generation, snapshot: snapshot, result: result, requirements: .detect(in: result))
+    }
 }
 
 /// `WebViewRenderPolicy.action(previous:next:)` 的可选结果。

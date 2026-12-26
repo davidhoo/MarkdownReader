@@ -7,6 +7,14 @@
 
 ## [Unreleased]
 
+### 性能与修复
+
+- 含大量行内代码和围栏代码的文档改为分段处理，在后台生成 HTML。快速切换时忽略过期的读取和渲染结果。
+- 源码行号和定位复用行首索引，阅读模式下暂停隐藏编辑器的语法高亮。修复滚动后大纲和阅读位置同步。
+- 查找改用 WebKit 原生高亮，合并连续输入，保留当前项导航和超宽代码块内的横向定位。
+- 减少大目录重复扫描、文件变更触发的无关刷新、⌘P 搜索和文本文件重复读取。浏览其他文件时释放干净文档的正文快照和空撤销管理器，保留未保存编辑及撤销、重做历史。
+- [查看性能对比和回归记录](docs/performance-2.4.14.md)
+
 ### 已知遗留（后续处理）
 
 - `ContentView.handleDeletedFileWithUnsavedChanges` 仍用 `NSAlert.runModal()`（应用级 modal，多窗口下阻塞所有窗口）；Save/SaveAs/ExportPDF 面板已改窗口级 sheet，但文件被外部删除的未保存确认 alert 尚未统一，待改为 `beginSheetModal(for: window)`

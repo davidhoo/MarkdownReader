@@ -207,8 +207,9 @@ final class CommandPaletteViewModel {
         let allFiles = cachedFiles
 
         // 使用 fuzzy match 匹配，支持字符间跳跃（如搜 "rm" 匹配 "README.md"）
+        let lowerQuery = query.lowercased()
         let matched = allFiles.compactMap { file -> (file: CommandPaletteFileItem, score: Int)? in
-            let score = fuzzyScore(file: file, query: query)
+            let score = fuzzyScore(file: file, query: lowerQuery)
             guard score > 0 else { return nil }
             return (file, score)
         }
@@ -225,8 +226,7 @@ final class CommandPaletteViewModel {
     /// - 文件名前缀子串匹配（最高）> 文件名子串包含 > 文件名 fuzzy > 路径匹配
     /// - 匹配位置越靠前得分越高；连续匹配加分
     /// - 路径深度越浅得分越高
-    private func fuzzyScore(file: CommandPaletteFileItem, query: String) -> Int {
-        let lowerQuery = query.lowercased()
+    private func fuzzyScore(file: CommandPaletteFileItem, query lowerQuery: String) -> Int {
         let lowerName = file.fileName.lowercased()
         let lowerPath = file.relativePath.lowercased()
 
@@ -284,7 +284,7 @@ final class CommandPaletteViewModel {
         }
 
         // 路径深度惩罚
-        let depth = file.relativePath.components(separatedBy: "/").count - 1
+        let depth = file.relativePath.utf8.reduce(0) { $1 == 47 ? $0 + 1 : $0 }
         score -= depth * 10
 
         // 无匹配返回 -1，有匹配时确保不被深度惩罚压到负数
@@ -348,30 +348,27 @@ final class CommandPaletteViewModel {
     /// 递归收集所有 Markdown 文件节点
     private func collectAllFiles(from nodes: [FileNode], rootDir: URL) -> [CommandPaletteFileItem] {
         var results: [CommandPaletteFileItem] = []
-        let resolvedRootDir = rootDir.resolvingSymlinksInPath()
-        for node in nodes {
-            if node.isDirectory {
+        let rootPath = rootDir.standardizedFileURL.path
+        let resolvedRoot = rootDir.resolvingSymlinksInPath()
+        func appendFiles(_ entries: [FileNode]) {
+            for node in entries {
                 if let children = node.children {
-                    results.append(contentsOf: collectAllFiles(from: children, rootDir: rootDir))
+                    appendFiles(children)
+                } else if !node.isDirectory && FileService.isKnownMarkdownExtension(node.path) {
+                    let path = Self.displayRelativePath(of: node.path, under: rootPath, resolvedRoot: resolvedRoot)
+                    results.append(CommandPaletteFileItem(
+                        id: node.path.path, url: node.path, relativePath: path, fileName: node.name
+                    ))
                 }
-            } else {
-                guard FileService.isKnownMarkdownExtension(node.path) else { continue }
-                let relativePath = Self.displayRelativePath(of: node.path, under: rootDir, resolvedRoot: resolvedRootDir)
-                results.append(CommandPaletteFileItem(
-                    id: node.path.path,
-                    url: node.path,
-                    relativePath: relativePath,
-                    fileName: node.name
-                ))
             }
         }
+        appendFiles(nodes)
         return results
     }
 
     /// 命令面板显示的相对路径。目录符号链接下的文件保留 `docs/note.md` 这种逻辑路径。
     /// 根目录本身是符号链接时，退回解析后的路径。
-    private static func displayRelativePath(of url: URL, under rootDir: URL, resolvedRoot: URL) -> String {
-        let rootPath = rootDir.standardizedFileURL.path
+    private static func displayRelativePath(of url: URL, under rootPath: String, resolvedRoot: URL) -> String {
         let urlPath = url.standardizedFileURL.path
         if urlPath.hasPrefix(rootPath + "/") {
             return String(urlPath.dropFirst(rootPath.count + 1))

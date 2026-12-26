@@ -80,7 +80,7 @@ final class DocumentViewModel {
     /// 是否有任何未保存的文件（包括当前文件和缓存中的文件）
     var hasAnyDirtyFile: Bool {
         if isDirty { return true }
-        for (url, content) in contentCache {
+        for (url, content) in contentCache where url != currentFileURL {
             if let snapshot = diskContentSnapshot[url], content != snapshot {
                 return true
             }
@@ -177,6 +177,22 @@ final class DocumentViewModel {
     /// 确保 per-file UndoManager 的 undo 动作与内容一致
     private var contentCache: [URL: String] = [:]
 
+    var cachedDocumentCount: Int { diskContentSnapshot.count }
+
+    /// 切回文件总会读取最新磁盘内容。只保留有未保存编辑的旧文档及其冲突检测快照。
+    /// 显示模式和撤销历史独立保存，清理正文不会改变它们。
+    private func cacheBeforeSwitching(from url: URL) {
+        displayModeCache[url] = displayMode
+        if isDirty || content != diskContentSnapshot[url] {
+            contentCache[url] = content
+        } else {
+            contentCache.removeValue(forKey: url)
+            diskContentSnapshot.removeValue(forKey: url)
+        }
+    }
+
+    private var loadGeneration: UInt = 0
+
     /// Per-file 显示模式缓存：每个文件记住自己的显示模式
     /// 切换文件时保存当前模式，切换回来时恢复，避免模式全局串扰
     private var displayModeCache: [URL: DisplayMode] = [:]
@@ -207,175 +223,114 @@ final class DocumentViewModel {
     /// 加载文件内容
     /// - Parameter url: 文件 URL
     func loadFile(at url: URL) async {
-        // 如果是同一文件且被外部修改
-        if currentFileURL == url && isFileModifiedExternally {
-            if isDirty {
-                // 用户有未保存编辑，不自动 reload，保留当前编辑内容和外部修改标记
-                // 由 UI 的 reload 按钮流程处理（含确认弹窗）
-                return
-            } else {
-                // 用户没有编辑，静默 reload 是安全的
-                await reloadFromDisk()
+        // Session 已处理未保存确认。异步读取期间不能继续编辑即将被移除的临时文件。
+        // 若确认之后又有输入，保留新编辑，不能沿用先前的丢弃决定。
+        if isUntitled, currentFileURL != url {
+            guard !isDirty else { return }
+            discardUntitledFile()
+        }
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        if currentFileURL == url {
+            // 取消前一个尚未完成的切换，仍保留当前编辑器内容及其文件监控。
+            isLoading = false
+            if isFileModifiedExternally {
+                if !isDirty { await reloadFromDisk() }
                 return
             }
+            if (isDirty || !content.isEmpty) && fileError == nil { return }
         }
 
-        // 幂等保护：如果已经加载了同一文件且内容非空，跳过重复加载
-        if currentFileURL == url && !content.isEmpty && fileError == nil {
-            return
-        }
-
-        // 切换文件前，保存当前文件的编辑内容和显示模式到缓存
-        if let currentURL = currentFileURL, currentURL != url, hasDocument {
-            contentCache[currentURL] = content
-            displayModeCache[currentURL] = displayMode
-        }
-
-        if isUntitled, let oldURL = currentFileURL, oldURL != url {
-            try? FileManager.default.removeItem(at: oldURL)
-            contentCache.removeValue(forKey: oldURL)
-            diskContentSnapshot.removeValue(forKey: oldURL)
-        }
-
-        // 检查文件类型并决定加载方式
-        // .md/.markdown/.mdown/.mkd → 正常 Markdown 加载
-        // .txt → 读取内容检测，是 Markdown 则正常加载，否则以纯文本模式加载
-        // 其他 → 报 unsupportedFileType 错误
+        // 原文档仍可编辑，只在结果就绪后同步提交切换，避免旧读取覆盖新文档。
+        if !hasDocument { isLoading = true }
         let ext = url.pathExtension.lowercased()
-        var forceRawMode = false
-
-        // 先清除之前的错误状态，确保切换文件时 hasDocument 能正确更新
-        // 修复：从不支持格式文件切换到 md 文件时，旧 fileError 未及时清除，
-        // 导致 hasDocument 始终为 false，DetailView 继续显示 ErrorView 而非文档内容
-        fileError = nil
-
-        if FileService.markdownExtensions.contains(ext) {
-            // 已知 Markdown 扩展名，直接加载
-        } else if ext == "txt" {
-            // .txt 文件需要内容检测
-            do {
-                let text = try await fileService.readFile(at: url)
-                if !FileService.detectMarkdownContent(text) {
-                    // 非 Markdown 的 .txt 文件，以纯文本模式加载
-                    forceRawMode = true
-                }
-            } catch {
-                fileError = .unsupportedFileType(url.pathExtension)
-                content = ""
-                currentFileURL = url
-                fileName = url.lastPathComponent
-                outlineItems = []
-                isDirty = false
-                isUntitled = false
-                return
-            }
-        } else {
-            fileError = .unsupportedFileType(url.pathExtension)
+        let loaded: (text: String, plain: Bool, outline: [OutlineItem])
+        do {
+            loaded = try await fileService.readDocument(at: url)
+        } catch {
+            guard generation == loadGeneration else { return }
+            prepareForSwitch(to: url)
+            fileError = ext == "txt" ? .unsupportedFileType(url.pathExtension) : (error as? FileError ?? .unknown(error))
             content = ""
             currentFileURL = url
             fileName = url.lastPathComponent
             outlineItems = []
             isDirty = false
             isUntitled = false
+            isPlainTextMode = false
+            isLoading = false
             return
         }
-
-        isLoading = true
+        guard generation == loadGeneration else { return }
+        prepareForSwitch(to: url)
         fileError = nil
+        let diskContent = loaded.text
+        let forceRawMode = loaded.plain
         isPlainTextMode = forceRawMode
+        currentFileURL = url
+        fileName = url.lastPathComponent
+        // 保存之前的快照，用于判断缓存内容是否包含用户编辑
+        let previousSnapshot = diskContentSnapshot[url]
+        // 保存磁盘内容快照，用于脏状态判断
+        diskContentSnapshot[url] = diskContent
 
-        do {
-            let diskContent = try await fileService.readFile(at: url)
-            currentFileURL = url
-            fileName = url.lastPathComponent
-            // 保存之前的快照，用于判断缓存内容是否包含用户编辑
-            let previousSnapshot = diskContentSnapshot[url]
-            // 保存磁盘内容快照，用于脏状态判断
-            diskContentSnapshot[url] = diskContent
+        // 只有未保存的正文跨文件保留。外部也有修改时仍展示本地内容，并提示冲突。
+        let cached = contentCache[url]
+        let hasUnsavedEdits = cached != nil && previousSnapshot != nil && cached != previousSnapshot
+        if hasUnsavedEdits, let cached {
+            content = cached
+            isFileModifiedExternally = diskContent != previousSnapshot
+        } else {
+            content = diskContent
+            contentCache[url] = diskContent
+            isFileModifiedExternally = false
+        }
+        // 更新脏状态
+        isDirty = (content != diskContent)
+        // 加载真实文件时重置 isUntitled
+        isUntitled = false
+        outlineItems = hasUnsavedEdits ? OutlineService.parse(content) : loaded.outline
+        // 递增版本号，通知视图层刷新
+        contentVersion += 1
+        // 恢复目标文件的显示模式
+        // 非 Markdown 的 .txt 文件强制使用纯文本模式
+        if forceRawMode {
+            displayMode = .raw
+        } else {
+            displayMode = displayModeCache[url] ?? settings.defaultDisplayMode
+        }
 
-            // 判断是否有未保存的编辑：缓存内容与之前的快照不同
-            let hasUnsavedEdits: Bool
-            if let cached = contentCache[url], let prev = previousSnapshot {
-                hasUnsavedEdits = (cached != prev)
-            } else {
-                hasUnsavedEdits = false
-            }
-
-            // 判断磁盘是否被外部修改：磁盘内容与之前的快照不同
-            // previousSnapshot 为 nil 表示首次加载此文件，不存在"外部修改"概念
-            let diskChangedExternally: Bool
-            if let prev = previousSnapshot {
-                diskChangedExternally = (diskContent != prev)
-            } else {
-                diskChangedExternally = false
-            }
-
-            if hasUnsavedEdits, let cached = contentCache[url] {
-                if diskChangedExternally {
-                    // 用户有未保存编辑 且 磁盘也被外部修改 → 冲突场景
-                    // 保留用户缓存内容，但标记 isFileModifiedExternally = true
-                    // 显示 reload 按钮，让用户决定是否丢弃编辑加载磁盘新内容
-                    content = cached
-                    isFileModifiedExternally = true
-                } else {
-                    // 用户有未保存编辑，磁盘未变 → 正常恢复缓存
-                    content = cached
-                    isFileModifiedExternally = false
-                }
-            } else {
-                // 用户没有编辑，使用磁盘最新内容
-                // 无论缓存是否存在，都使用磁盘内容以确保反映外部修改
-                content = diskContent
-                contentCache[url] = diskContent
-                isFileModifiedExternally = false
-            }
-            // 更新脏状态
-            isDirty = (content != diskContent)
-            // 加载真实文件时重置 isUntitled
-            isUntitled = false
-            outlineItems = OutlineService.parse(content)
-            // 递增版本号，通知视图层刷新
-            contentVersion += 1
-            // 恢复目标文件的显示模式
-            // 非 Markdown 的 .txt 文件强制使用纯文本模式
-            if forceRawMode {
-                displayMode = .raw
-            } else {
-                displayMode = displayModeCache[url] ?? settings.defaultDisplayMode
-            }
-
-            let untitledDir = Self.untitledDirectory.standardizedFileURL.path
-            if !url.standardizedFileURL.path.hasPrefix(untitledDir + "/") {
-                settings.addRecentItem(url: url, isDirectory: false)
-            }
-        } catch let fileError as FileError {
-            self.fileError = fileError
-            content = ""
-            currentFileURL = url
-            fileName = url.lastPathComponent
-            outlineItems = []
-            isDirty = false
-            isUntitled = false
-        } catch {
-            self.fileError = .unknown(error)
-            content = ""
-            currentFileURL = url
-            fileName = url.lastPathComponent
-            outlineItems = []
-            isDirty = false
-            isUntitled = false
+        let untitledDir = Self.untitledDirectory.standardizedFileURL.path
+        if !url.standardizedFileURL.path.hasPrefix(untitledDir + "/") {
+            settings.addRecentItem(url: url, isDirectory: false)
         }
 
         isLoading = false
-
-        // 启动文件监控（排除临时文件）
         startFileWatcher(for: url)
+    }
+
+    private func prepareForSwitch(to url: URL) {
+        if let oldURL = currentFileURL, oldURL != url, hasDocument {
+            if isUntitled {
+                try? FileManager.default.removeItem(at: oldURL)
+                contentCache.removeValue(forKey: oldURL)
+                diskContentSnapshot.removeValue(forKey: oldURL)
+            } else {
+                cacheBeforeSwitching(from: oldURL)
+            }
+        }
+        stopFileWatcher()
+        isLoading = true
     }
 
     /// 加载选中的文件节点
     /// - Parameter node: 文件节点
     func loadFileNode(_ node: FileNode) async {
         if !node.isMarkdown {
+            loadGeneration &+= 1
+            prepareForSwitch(to: node.path)
+            defer { isLoading = false }
+            isDirty = false
             fileError = .unsupportedFileType(node.path.pathExtension)
             currentFileURL = node.path
             fileName = node.name
@@ -437,11 +392,11 @@ final class DocumentViewModel {
     @discardableResult
     func createUntitledFile() -> URL? {
         if isUntitled { return nil }
+        loadGeneration &+= 1
 
         // 切换前保存当前文件的编辑内容和显示模式
         if let currentURL = currentFileURL, hasDocument {
-            contentCache[currentURL] = content
-            displayModeCache[currentURL] = displayMode
+            cacheBeforeSwitching(from: currentURL)
         }
 
         let tempDir = Self.untitledDirectory
@@ -588,6 +543,7 @@ final class DocumentViewModel {
 
     /// 清除当前文档
     func clearDocument() {
+        loadGeneration &+= 1
         // 清理未保存新建文件的临时文件
         if isUntitled, let url = currentFileURL {
             try? FileManager.default.removeItem(at: url)
@@ -614,6 +570,7 @@ final class DocumentViewModel {
     /// 取消选中当前文件（保留其他文件的缓存）
     /// 用于外部删除等场景：仅清理当前文件状态，不丢失其他已编辑文件的缓存
     func deselectCurrentFile() {
+        loadGeneration &+= 1
         stopFileWatcher()
         if let url = currentFileURL {
             contentCache.removeValue(forKey: url)
@@ -637,6 +594,7 @@ final class DocumentViewModel {
 
     func discardUntitledFile() {
         guard isUntitled, let url = currentFileURL else { return }
+        loadGeneration &+= 1
         stopFileWatcher()
         try? FileManager.default.removeItem(at: url)
 
@@ -667,14 +625,17 @@ final class DocumentViewModel {
     /// - Parameter url: 要监控的文件 URL
     private func startFileWatcher(for url: URL) {
         // 不监控临时文件
-        guard !url.path.hasPrefix(Self.untitledDirectory.path) else {
+        guard !url.standardizedFileURL.path.hasPrefix(Self.untitledDirectory.standardizedFileURL.path + "/") else {
             fileWatcher.stopWatching()
             return
         }
 
         // 监控文件所在目录（FSEventStream 不支持直接监控单个文件）
         let directory = url.deletingLastPathComponent()
-        fileWatcher.startWatching(url: directory) { [weak self] in
+        let resolved = url.resolvingSymlinksInPath()
+        let filter: FileSystemWatcher.Filter = resolved.lastPathComponent == url.lastPathComponent
+            ? .document(url) : .all
+        fileWatcher.startWatching(urls: [directory, resolved.deletingLastPathComponent()], filter: filter) { [weak self] in
             Task { @MainActor [weak self] in
                 await self?.checkExternalFileChange()
             }
@@ -690,11 +651,13 @@ final class DocumentViewModel {
     private func checkExternalFileChange() async {
         guard let url = currentFileURL,
               !isUntitled,
-              !isSaving,
-              !url.path.hasPrefix(Self.untitledDirectory.path) else { return }
+              !isSaving, !isLoading,
+              !url.standardizedFileURL.path.hasPrefix(Self.untitledDirectory.standardizedFileURL.path + "/") else { return }
 
         do {
+            let generation = loadGeneration
             let diskContent = try await fileService.readFile(at: url)
+            guard currentFileURL == url, generation == loadGeneration, !isLoading, !isSaving else { return }
             // 与当前内存内容比较：若磁盘内容与内存一致，无需任何操作
             // 这涵盖了保存后 FSEventStream 延迟回调的场景（isSaving 已重置但快照已更新）
             if diskContent == content {
@@ -702,10 +665,6 @@ final class DocumentViewModel {
                 diskContentSnapshot[url] = diskContent
                 return
             }
-            // 磁盘内容与内存不同，属于外部修改
-            // 简化判断：到达此处必然 diskContent != content（第 510 行已排除相等情况）
-            // 不再使用 diskContent != snapshot 守卫，因为 loadFile() 从缓存恢复内容时
-            // 会将 snapshot 设为当前磁盘内容，导致 snapshot == diskContent 而守卫失效
             if !isDirty {
                 // 用户未修改过，自动静默刷新
                 // 先更新快照，再设置 content，防止 didSet 中 markDirtyIfNeeded() 误判
@@ -718,8 +677,8 @@ final class DocumentViewModel {
                 contentVersion += 1
                 // 清空 undo 栈：内容已被外部替换，旧 undo 历史已无意义
                 undoStore?.undoManager(for: url)?.removeAllActions()
-            } else {
-                // 用户有修改，显示刷新按钮
+            } else if diskContent != diskContentSnapshot[url] {
+                // 目录事件或保存延迟回调不能把未修改的磁盘文件误报为冲突。
                 isFileModifiedExternally = true
             }
         } catch {
@@ -731,11 +690,14 @@ final class DocumentViewModel {
     func reloadFromDisk() async {
         guard let url = currentFileURL else { return }
 
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         isFileModifiedExternally = false
 
         do {
             let diskContent = try await fileService.readFile(at: url)
+            guard generation == loadGeneration, currentFileURL == url else { return }
             // 先更新快照和缓存，再设置 content，防止 didSet 中 markDirtyIfNeeded() 误判
             diskContentSnapshot[url] = diskContent
             contentCache[url] = diskContent
@@ -748,6 +710,7 @@ final class DocumentViewModel {
             // 即使磁盘内容与当前 content 相同，视图也需要重新渲染
             contentVersion += 1
         } catch {
+            guard generation == loadGeneration else { return }
             fileError = .unknown(error)
         }
 

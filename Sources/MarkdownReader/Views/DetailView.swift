@@ -511,8 +511,9 @@ struct DetailView: View {
                 } else {
                     contentWidth = 980
                 }
+                let result = await MarkdownHTMLService.renderForExport(documentViewModel.content, baseURL: baseURL)
                 let html = MarkdownHTMLService.buildFullHTML(
-                    content: documentViewModel.content,
+                    renderResult: result,
                     themeCSS: themeColors.cssCustomProperties + themeColors.codeHighlightCSS,
                     contentPadding: settings.contentPaddingPoints,
                     maxContentWidthFollowsWindow: settings.maxContentWidthFollowsWindow,
@@ -748,7 +749,7 @@ struct DetailView: View {
                 ),
                 fontSize: settings.sourceFontPointSize,
                 contentPadding: settings.contentPaddingPoints,
-                showLineNumbers: settings.showSourceLineNumbers,
+                showLineNumbers: settings.showSourceLineNumbers && (documentViewModel.displayMode == .raw || renderedTransition.keepsRawVisible),
                 scrollToSourceLineRequest: documentViewModel.scrollToSourceLineRequest,
                 fileURL: documentViewModel.currentFileURL,
                 isActive: documentViewModel.displayMode == .raw,
@@ -779,8 +780,9 @@ struct DetailView: View {
             .opacity(documentViewModel.displayMode == .raw || renderedTransition.keepsRawVisible ? 1 : 0)
            .allowsHitTesting(documentViewModel.displayMode == .raw)
           .onChange(of: documentViewModel.scrollToSourceLineRequest) { _, newValue in
-              if newValue != nil {
+              if let request = newValue, documentViewModel.displayMode == .raw {
                   DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                      guard documentViewModel.scrollToSourceLineRequest?.id == request.id else { return }
                       documentViewModel.clearScrollRequest()
                   }
               }
@@ -794,8 +796,9 @@ struct DetailView: View {
             .opacity(documentViewModel.displayMode == .rendered && !renderedTransition.keepsRawVisible ? 1 : 0)
             .allowsHitTesting(documentViewModel.displayMode == .rendered && !renderedTransition.keepsRawVisible)
           .onChange(of: documentViewModel.scrollToSourceLineRequest) { _, newValue in
-              if newValue != nil {
+              if let request = newValue, documentViewModel.displayMode == .rendered {
                   DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                      guard documentViewModel.scrollToSourceLineRequest?.id == request.id else { return }
                       documentViewModel.clearScrollRequest()
                   }
               }
@@ -854,6 +857,10 @@ struct DetailView: View {
             if newValue == .raw {
                 renderedTransition.cancel()
             }
+        }
+        .onChange(of: documentViewModel.contentVersion) { _, _ in
+            activeOutlineLineNumber = nil
+            if appViewModel.isFindBarVisible { performSearch() }
         }
         .onChange(of: documentViewModel.currentFileURL) { _, _ in
             invalidateCopyFeedback()

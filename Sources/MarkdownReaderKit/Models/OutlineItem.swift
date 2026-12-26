@@ -1,7 +1,7 @@
 import Foundation
 
 /// Markdown 文档大纲项，表示一个标题条目
-public struct OutlineItem: Identifiable, Equatable {
+public struct OutlineItem: Identifiable, Equatable, Sendable {
     /// 唯一标识
     public let id = UUID()
     /// 标题层级（1~6 对应 # ~ ######）

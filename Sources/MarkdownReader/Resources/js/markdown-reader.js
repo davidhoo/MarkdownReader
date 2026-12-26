@@ -61,8 +61,8 @@
       const content = document.getElementById('mr-content');
       if (!content) return false;
 
+      MR.clearSearchHighlight();
       content.innerHTML = html;
-      MR._searchHighlights = [];
       MR.renderMermaid();
       MR.renderPlantUML();
       MR.renderKaTeX();
@@ -756,104 +756,94 @@
       }
 
       const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, null);
-      const textNodes = [];
+      const native = !!(window.CSS && CSS.highlights && window.Highlight && window.StaticRange);
+      const hits = [];
       while (walker.nextNode()) {
-        textNodes.push(walker.currentNode);
-      }
-
-      const allMatches = [];
-
-      textNodes.forEach(node => {
-        const text = node.textContent;
+        const node = walker.currentNode;
+        const text = node.data;
         let match;
         while ((match = regex.exec(text)) !== null) {
-          allMatches.push({
-            node: node,
-            index: match.index,
-            length: match[0].length
-          });
+          const start = match.index;
+          const end = start + match[0].length;
+          hits.push(native ? new StaticRange({
+            startContainer: node, startOffset: start, endContainer: node, endOffset: end
+          }) : { node, start, end });
         }
-      });
+      }
 
-      // Sort by document position in REVERSE order for safe insertion.
-      // Processing from end to start prevents surroundContents from
-      // splitting text nodes and invalidating later match offsets.
-      const sortedAllMatches = allMatches.slice().sort((a, b) => {
-        const cmp = a.node.compareDocumentPosition(b.node);
-        if (cmp & Node.DOCUMENT_POSITION_FOLLOWING) return 1;  // b comes first → process b before a
-        if (cmp & Node.DOCUMENT_POSITION_PRECEDING) return -1; // a comes first → process a before b
-        return b.index - a.index; // same node: higher index first
-      });
-
-      // Collect mark elements in document order for indexing
-      const markElements = [];
-
-      // Use Range API to wrap matches in <mark> elements
-      for (const m of sortedAllMatches) {
-        const range = document.createRange();
-        try {
-          range.setStart(m.node, m.index);
-          range.setEnd(m.node, m.index + m.length);
-        } catch (e) {
-          continue;
+      // TreeWalker 和正则已按文档顺序遍历。静态范围不会拆分文本节点或影响排版。
+      if (native) {
+        // 常规文档批量构造。极多命中时避免展开参数超过 JS 引擎的栈限制。
+        const highlight = hits.length <= 16000 ? new Highlight(...hits) : new Highlight();
+        if (hits.length > 16000) {
+          for (const hit of hits) highlight.add(hit);
         }
-
-        const mark = document.createElement('mark');
-        mark.className = 'mr-search-highlight';
-
-        try {
+        CSS.highlights.set('mr-search', highlight);
+        MR._searchHighlights = hits;
+      } else {
+        // 兼容未提供 Highlight API 的预览环境，倒序插入以保留偏移。
+        const marks = [];
+        for (let i = hits.length - 1; i >= 0; --i) {
+          const { node, start, end } = hits[i];
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, end);
+          const mark = document.createElement('mark');
+          mark.className = 'mr-search-highlight';
           range.surroundContents(mark);
-          markElements.unshift(mark); // prepend to maintain document order
-        } catch (e) {
-          // surroundContents fails when range crosses element boundaries — skip
-          continue;
+          marks.push(mark);
         }
+        MR._searchHighlights = marks.reverse();
       }
-
-      // Assign sequential indices in document order
-      markElements.forEach((mark, i) => {
-        mark.dataset.searchIndex = i;
-      });
-      MR._searchHighlights = markElements;
-
-      const matchCount = markElements.length;
-
-      // Highlight current match
-      if (currentIndex >= 0 && currentIndex < matchCount) {
-        const currentMark = content.querySelector(`mark[data-search-index="${currentIndex}"]`);
-        if (currentMark) {
-          currentMark.classList.add('mr-search-current');
-          currentMark.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
-      }
-
-      return matchCount;
+      MR.setSearchCurrent(currentIndex);
+      return hits.length;
     },
 
     setSearchCurrent(currentIndex) {
-      const content = document.getElementById('mr-content');
-      if (!content) return;
-      const prev = content.querySelector('.mr-search-current');
-      if (prev) prev.classList.remove('mr-search-current');
-      if (currentIndex >= 0) {
-        const mark = content.querySelector(`mark[data-search-index="${currentIndex}"]`);
-        if (mark) {
-          mark.classList.add('mr-search-current');
-          mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const hit = MR._searchHighlights[currentIndex];
+      if (window.CSS && CSS.highlights && CSS.highlights.has('mr-search')) {
+        CSS.highlights.delete('mr-current');
+        if (!hit || !hit.startContainer.isConnected) return;
+        const current = new Highlight(hit);
+        current.priority = 1;
+        CSS.highlights.set('mr-current', current);
+        // 仅当前命中需要布局坐标。StaticRange 自身没有 getBoundingClientRect。
+        const range = document.createRange();
+        range.setStart(hit.startContainer, hit.startOffset);
+        range.setEnd(hit.endContainer, hit.endOffset);
+        const rect = range.getBoundingClientRect();
+        // 原生高亮没有可调用 scrollIntoView 的元素。横向溢出的代码和公式需单独定位。
+        const box = hit.startContainer.parentElement?.closest('pre, table, .katex-display');
+        if (box && box.scrollWidth > box.clientWidth) {
+          const left = box.getBoundingClientRect().left + box.clientLeft;
+          if (rect.left < left || rect.right > left + box.clientWidth) {
+            box.scrollLeft += rect.left - left + (rect.width - box.clientWidth) / 2;
+          }
         }
+        window.scrollBy({ top: rect.top + (rect.height - window.innerHeight) / 2, behavior: 'smooth' });
+        return;
+      }
+      const prev = document.querySelector('#mr-content .mr-search-current');
+      if (prev) prev.classList.remove('mr-search-current');
+      if (hit) {
+        hit.classList.add('mr-search-current');
+        hit.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     },
 
     clearSearchHighlight() {
-      for (const mark of MR._searchHighlights) {
-        const parent = mark.parentNode;
-        if (parent) {
-          while (mark.firstChild) {
-            parent.insertBefore(mark.firstChild, mark);
+      if (window.CSS && CSS.highlights && CSS.highlights.has('mr-search')) {
+        CSS.highlights.delete('mr-current');
+        CSS.highlights.delete('mr-search');
+      } else {
+        const parents = new Set();
+        for (const mark of MR._searchHighlights) {
+          if (mark.parentNode) {
+            parents.add(mark.parentNode);
+            mark.replaceWith(...mark.childNodes);
           }
-          parent.removeChild(mark);
-          parent.normalize();
         }
+        for (const parent of parents) parent.normalize();
       }
       MR._searchHighlights = [];
     },

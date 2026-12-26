@@ -207,14 +207,35 @@ enum EditorScrollGeometry {
 }
 
 
-/// 从 `SourceLine` 计算其在 `NSTextView` 内容中的 UTF-16 字符偏移。
-/// NSRange / NSTextView 以 UTF-16 为单位，因此用 `utf16.count` 而非 `String.count`。
+/// NSTextStorage 的坐标是 UTF-16。折行只增加视觉行，不增加源码行。
+struct SourceLineIndex {
+    private var starts = [0]
+    var count: Int { starts.count }
+
+    init(_ text: String) {
+        for (offset, unit) in text.utf16.enumerated() where unit == 10 {
+            starts.append(offset + 1)
+        }
+    }
+
+    func offset(of line: SourceLine) -> Int? {
+        starts.indices.contains(line.zeroBasedIndex) ? starts[line.zeroBasedIndex] : nil
+    }
+
+    func line(at offset: Int) -> SourceLine {
+        var low = 0
+        var high = starts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if starts[mid] <= offset { low = mid + 1 } else { high = mid }
+        }
+        return SourceLine(oneBased: max(1, low))
+    }
+}
+
 enum RawSourceLineOffset {
     static func characterOffset(in content: String, sourceLine: SourceLine) -> Int? {
-        let lines = content.components(separatedBy: "\n")
-        let index = sourceLine.zeroBasedIndex
-        guard lines.indices.contains(index) else { return nil }
-        return lines[..<index].reduce(0) { $0 + $1.utf16.count + 1 }
+        SourceLineIndex(content).offset(of: sourceLine)
     }
 }
 
@@ -238,27 +259,7 @@ enum RawVisibleSourceLine {
     }
 
     static func sourceLine(in content: String, utf16CharacterOffset offset: Int) -> SourceLine? {
-        let nsContent = content as NSString
-        let length = nsContent.length
-        guard length > 0 else { return nil }
-
-        let clamped = min(max(offset, 0), length)
-        let prefix = nsContent.substring(to: clamped)
-
-        // 前缀中换行数即 0-based 行索引；1-based 行号 = 换行数 + 1。
-        // 若偏移落在最后一个换行之后（视口顶部已是文末空行），换行数即等于总行数-1，
-        // 构造出的行号仍是有效的最后行。
-        var newlineCount = 0
-        for char in prefix.unicodeScalars where char == "\n" {
-            newlineCount += 1
-        }
-
-        // totalLines 至少为 1（length > 0 时内容非空字符串，至少含一个字符即第 1 行）。
-        // 当内容以 "\n" 结尾时 components(separatedBy:) 会多出一个空字符串尾行，
-        // newlineCount 不会超过最后一个真实行的索引，钳制确保不越界。
-        let totalLines = content.components(separatedBy: "\n").count
-        let zeroBasedIndex = min(newlineCount, totalLines - 1)
-        return SourceLine(oneBased: zeroBasedIndex + 1)
+        content.isEmpty ? nil : SourceLineIndex(content).line(at: offset)
     }
 }
 
@@ -288,10 +289,7 @@ enum RawSourceScrollAnchor {
               glyphIndex < layoutManager.numberOfGlyphs else { return nil }
         let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
 
-        guard let line = RawVisibleSourceLine.sourceLine(
-            in: content,
-            utf16CharacterOffset: charIndex
-        ) else { return nil }
+        let line = textView.sourceLines.line(at: charIndex)
 
        let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
        let fragmentTop = lineRect.minY
@@ -305,7 +303,7 @@ enum RawSourceScrollAnchor {
         let clampedProgress = min(max(inFragmentProgress, 0), 1)
         let sourcePosition = Double(line.oneBased) + clampedProgress
 
-        let docHeight = textView.attributedString().size().height
+        let docHeight = textView.frame.height
         let viewportHeight = visibleRect.height
         let maxScroll = max(docHeight - viewportHeight, 0)
         let docProgress = maxScroll > 0 ? min(max(visibleRect.origin.y / maxScroll, 0), 1) : 0
@@ -320,8 +318,7 @@ enum RawSourceScrollAnchor {
         scrollView: NSScrollView,
         textView: NSTextView
     ) {
-        guard let layoutManager = textView.layoutManager,
-              let textContainer = textView.textContainer else { return }
+        guard let layoutManager = textView.layoutManager else { return }
         let content = textView.string
         guard !content.isEmpty else { return }
 
@@ -330,10 +327,7 @@ enum RawSourceScrollAnchor {
         let fraction = sourcePosition - Double(lineInt)
         let clampedLine = max(lineInt, 1)
 
-        guard let charOffset = RawSourceLineOffset.characterOffset(
-            in: content,
-            sourceLine: SourceLine(oneBased: clampedLine)
-        ) else { return }
+        guard let charOffset = textView.sourceLines.offset(of: SourceLine(oneBased: clampedLine)) else { return }
 
         let nsContent = content as NSString
         let clampedOffset = min(charOffset, nsContent.length)
@@ -346,7 +340,7 @@ enum RawSourceScrollAnchor {
         let textContainerOrigin = textView.textContainerOrigin
         let clipOriginY = targetY + textContainerOrigin.y
 
-        let docHeight = textView.attributedString().size().height
+        let docHeight = textView.frame.height
         let viewportHeight = scrollView.contentView.bounds.height
         let maxScroll = max(docHeight - viewportHeight, 0)
         let clampedY = min(max(clipOriginY, 0), maxScroll)
@@ -406,9 +400,54 @@ enum ExplicitScrollRequestExecutionPolicy {
     }
 }
 
-/// NSTextView 子类，支持在高亮期间抑制自动滚动
+private extension NSTextView {
+    var sourceLines: SourceLineIndex {
+        (self as? HighlightableTextView)?.lineIndex ?? SourceLineIndex(string)
+    }
+}
+
 /// 防止 setSelectedRange / 布局变化触发 scrollRangeToVisible 导致跳动
 class HighlightableTextView: NSTextView {
+    private weak var indexedStorage: NSTextStorage?
+    private var cachedIndex: SourceLineIndex?
+
+    private(set) var needsHighlight = true
+
+    func didHighlight() {
+        observeStorage()
+        needsHighlight = false
+    }
+
+    private func observeStorage() {
+        if indexedStorage !== textStorage {
+            let center = NotificationCenter.default
+            if let indexedStorage {
+                center.removeObserver(self, name: NSTextStorage.didProcessEditingNotification, object: indexedStorage)
+            }
+            indexedStorage = textStorage
+            if let indexedStorage {
+                center.addObserver(self, selector: #selector(storageEdited(_:)),
+                                   name: NSTextStorage.didProcessEditingNotification, object: indexedStorage)
+            }
+            cachedIndex = nil
+        }
+    }
+
+    var lineIndex: SourceLineIndex {
+        observeStorage()
+        if let cachedIndex { return cachedIndex }
+        let index = SourceLineIndex(string)
+        cachedIndex = index
+        return index
+    }
+
+    @objc private func storageEdited(_ notification: Notification) {
+        needsHighlight = true
+        if indexedStorage?.editedMask.contains(.editedCharacters) == true {
+            cachedIndex = nil
+        }
+    }
+
     var suppressAutoScroll = false
     /// 底部留白高度（约一个空行）。在文档末尾新增行时，保证最后一行
     /// 不会完全沉到窗口底边，下方始终保留约一行高度的可视空间。
@@ -590,10 +629,8 @@ private final class LineNumberGutterRenderer {
               let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer else { return }
 
-        layoutManager.ensureLayout(for: textContainer)
-        let content = textView.string
-        let contentNSString = content as NSString
-        let textLength = contentNSString.length
+        let lines = textView.sourceLines
+        let textLength = textView.textStorage?.length ?? 0
         guard textLength > 0 else { return }
 
         let textContainerOrigin = textView.textContainerOrigin
@@ -613,11 +650,10 @@ private final class LineNumberGutterRenderer {
             guard fragmentGlyphRange.length > 0 else { break }
 
             let characterIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
-            let sourceLineRange = contentNSString.lineRange(for: NSRange(location: characterIndex, length: 0))
-            let sourceLineStartGlyph = layoutManager.glyphIndexForCharacter(at: sourceLineRange.location)
-            if glyphIndex == sourceLineStartGlyph {
+            let line = lines.line(at: characterIndex)
+            if lines.offset(of: line) == characterIndex {
                 drawLineNumber(
-                    sourceLineNumber(forCharacterOffset: sourceLineRange.location, in: content),
+                    line.oneBased,
                     atY: fragmentRect.minY + textContainerOrigin.y - clipBounds.minY
                 )
             }
@@ -628,7 +664,7 @@ private final class LineNumberGutterRenderer {
         if extraFragment.height > 0,
            visibleGlyphEnd >= layoutManager.numberOfGlyphs {
             drawLineNumber(
-                sourceLineCount(in: content),
+                lines.count,
                 atY: extraFragment.minY + textContainerOrigin.y - clipBounds.minY
             )
         }
@@ -643,18 +679,6 @@ private final class LineNumberGutterRenderer {
         let labelWidth = label.size(withAttributes: attributes).width
         let x = layer.bounds.width - LineNumberGutterMetrics.horizontalPadding - labelWidth
         label.draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
-    }
-
-    private func sourceLineCount(in content: String) -> Int {
-        content.utf16.reduce(into: 1) { count, codeUnit in
-            if codeUnit == 10 { count += 1 }
-        }
-    }
-
-    private func sourceLineNumber(forCharacterOffset offset: Int, in content: String) -> Int {
-        content.utf16.prefix(offset).reduce(into: 1) { count, codeUnit in
-            if codeUnit == 10 { count += 1 }
-        }
     }
 }
 
@@ -700,7 +724,7 @@ final class LineNumberScrollView: NSScrollView {
             backgroundColor: backgroundColor
         )
         gutterWidth = showLineNumbers
-            ? LineNumberGutterMetrics.width(lineCount: sourceLineCount(in: textView.string), font: labelFont)
+            ? LineNumberGutterMetrics.width(lineCount: textView.sourceLines.count, font: labelFont)
             : 0
         gutterRenderer.layer.isHidden = !showLineNumbers
         let textInset = NSSize(
@@ -728,12 +752,6 @@ final class LineNumberScrollView: NSScrollView {
     override func reflectScrolledClipView(_ clipView: NSClipView) {
         super.reflectScrolledClipView(clipView)
         lineNumberGutterRenderer?.redraw()
-    }
-
-    private func sourceLineCount(in content: String) -> Int {
-        content.utf16.reduce(into: 1) { count, codeUnit in
-            if codeUnit == 10 { count += 1 }
-        }
     }
 }
 
@@ -842,13 +860,14 @@ struct SyntaxHighlightedEditor: NSViewRepresentable {
         textView.bottomOverscroll = ceil(lineHeight)
 
         // 应用初始高亮
-        let syntaxColors = deriveSyntaxColors(from: themeColors)
-        MarkdownSyntaxHighlighter.applyHighlights(
-            to: textView,
-            text: content,
-            colors: syntaxColors,
-            fontSize: fontSize
-        )
+        if isActive {
+            MarkdownSyntaxHighlighter.applyHighlights(
+                to: textView, text: content, colors: deriveSyntaxColors(from: themeColors), fontSize: fontSize
+            )
+            textView.didHighlight()
+        }
+        context.coordinator.currentFileURL = fileURL
+        context.coordinator.lastContentVersion = contentVersion
 
         // Task 10：把 undoStore 弱引用传给 textView，deinit 时清空
         textView.undoStore = undoStore
@@ -900,7 +919,11 @@ struct SyntaxHighlightedEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: LineNumberScrollView, context: Context) {
-        context.coordinator.refresh(parent: self)
+        let coordinator = context.coordinator
+        let needsStyle = coordinator.parent.fontSize != fontSize || coordinator.previousThemeColors != themeColors
+            || coordinator.lastAppearanceToken != NSApp.effectiveAppearance.description
+            || coordinator.lastContentVersion != contentVersion || !coordinator.wasActive
+        coordinator.refresh(parent: self)
         guard let textView = scrollView.documentView as? HighlightableTextView else { return }
 
         // 检测文件切换：在更新 coordinator.currentFileURL 之前先捕获，供内容同步判定使用。
@@ -965,26 +988,25 @@ struct SyntaxHighlightedEditor: NSViewRepresentable {
         // 检测 appearance 变化（NSApp.appearance 被设置时 AppKit 会重置 NSTextView 属性）
         context.coordinator.checkAppearanceChange()
 
-        // 始终重新应用语法高亮：isRichText=false 模式下，AppKit 可能在布局变化时
-        // （切换大纲面板、窗口缩放、渲染/编辑切换等）清除 textStorage 的 per-range 属性
-        // 不使用脏标记优化：首字符颜色检测无法覆盖中段语法元素被清除的情况
-        let syntaxColors = deriveSyntaxColors(from: themeColors)
-        MarkdownSyntaxHighlighter.applyHighlights(
-            to: textView,
-            text: textView.string,
-            colors: syntaxColors,
-            fontSize: fontSize
-        )
-        context.coordinator.previousThemeColors = themeColors
-        context.coordinator.wasActive = isActive
-
-        // 重新叠加搜索高亮（applyHighlights 的 setAttributes 会清除 backgroundColor）
-        if let searchRef = searchRef, !searchRef.allMatchRanges().isEmpty {
-            searchRef.reapplySearchHighlights(
-                matchRanges: searchRef.allMatchRanges(),
-                currentIndex: searchRef.currentMatchIndex
+        // 隐藏时仍同步文本与 undo，但不运行语法分析。编辑中的属性更新由防抖任务负责。
+        // 再次激活、程序化替换和外观变化都必须重新着色，包括 AppKit 重置的中段属性。
+        if !isActive {
+            coordinator.cancelHighlight()
+        } else if needsStyle || fileDidChange || currentContent != content
+                    || (textView.needsHighlight && !coordinator.hasPendingHighlight) {
+            coordinator.cancelHighlight()
+            MarkdownSyntaxHighlighter.applyHighlights(
+                to: textView, text: textView.string, colors: deriveSyntaxColors(from: themeColors), fontSize: fontSize
             )
+            if let searchRef, !searchRef.allMatchRanges().isEmpty {
+                searchRef.reapplySearchHighlights(
+                    matchRanges: searchRef.allMatchRanges(), currentIndex: searchRef.currentMatchIndex
+                )
+            }
+            textView.didHighlight()
         }
+        coordinator.previousThemeColors = themeColors
+        coordinator.wasActive = isActive
 
         // 同步底部留白目标高度（fontSize 可能通过设置变化）
         let currentFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
@@ -1026,7 +1048,7 @@ struct SyntaxHighlightedEditor: NSViewRepresentable {
                        currentRequest: context.coordinator.parent.scrollToSourceLineRequest,
                        isDestinationActive: context.coordinator.parent.isActive
                    ) else { return }
-                   self.scrollToLineInTextView(textView, request: request, content: textView.string)
+                   self.scrollToLineInTextView(textView, request: request)
                    // 动画结束后报告一次可见行，覆盖 Raw 内大纲/查找跳转后切模式的回归点。
                    context.coordinator.reportVisibleSourceLineOnce()
                }
@@ -1104,15 +1126,9 @@ struct SyntaxHighlightedEditor: NSViewRepresentable {
     /// 再立即以 `SourceLineNavigationGeometry` 计算的 origin 覆盖。
     private func scrollToLineInTextView(
         _ textView: NSTextView,
-        request: DocumentViewModel.SourceScrollRequest,
-        content: String
+        request: DocumentViewModel.SourceScrollRequest
     ) {
-        guard let charOffset = RawSourceLineOffset.characterOffset(
-            in: content,
-            sourceLine: request.sourceLine
-        ) else {
-            return
-        }
+        guard let charOffset = textView.sourceLines.offset(of: request.sourceLine) else { return }
 
         let range = NSRange(location: charOffset, length: 0)
         textView.scrollRangeToVisible(range)
@@ -1158,6 +1174,12 @@ struct SyntaxHighlightedEditor: NSViewRepresentable {
         weak var textView: HighlightableTextView?
         weak var scrollView: NSScrollView?
         private var highlightWorkItem: DispatchWorkItem?
+        var hasPendingHighlight: Bool { highlightWorkItem != nil }
+
+        func cancelHighlight() {
+            highlightWorkItem?.cancel()
+            highlightWorkItem = nil
+        }
         var currentFileURL: URL?
         var previousThemeColors: ThemeColors?
        var wasActive: Bool = false
@@ -1225,7 +1247,9 @@ struct SyntaxHighlightedEditor: NSViewRepresentable {
             // 防抖高亮：延迟 50ms 重新高亮，避免每次按键都触发
             highlightWorkItem?.cancel()
             let item = DispatchWorkItem { [weak self] in
-                self?.reapplyHighlights()
+                guard let self, self.parent.isActive else { return }
+                self.highlightWorkItem = nil
+                self.reapplyHighlights()
             }
             highlightWorkItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: item)
@@ -1241,6 +1265,7 @@ struct SyntaxHighlightedEditor: NSViewRepresentable {
         @MainActor
         func scheduleVisibleLineReport() {
             visibleLineDebounce?.cancel()
+            guard parent.isActive else { return }
             let item = DispatchWorkItem { [weak self] in
                 self?.reportVisibleSourceLine()
             }
@@ -1287,11 +1312,7 @@ struct SyntaxHighlightedEditor: NSViewRepresentable {
                   glyphIndex < layoutManager.numberOfGlyphs else { return }
             let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
 
-            let sourceLine = RawVisibleSourceLine.sourceLine(
-                in: content,
-                utf16CharacterOffset: charIndex
-            )
-           guard let sourceLine else { return }
+            let sourceLine = textView.sourceLines.line(at: charIndex)
            parent.onVisibleSourceLineChanged?(sourceLine)
            // 同时采集模式切换锚点（小数源码位置），供 Raw→Rendered 切换使用。
            if let anchor = RawSourceScrollAnchor.capture(scrollView: scrollView, textView: textView) {
@@ -1350,6 +1371,8 @@ struct SyntaxHighlightedEditor: NSViewRepresentable {
                 colors: syntaxColors,
                 fontSize: parent.fontSize
             )
+
+            textView.didHighlight()
 
             // 确保可见区域的布局已完成（而非仅 1 个字符）
             layoutManager.ensureLayout(forCharacterRange: visibleCharRange)

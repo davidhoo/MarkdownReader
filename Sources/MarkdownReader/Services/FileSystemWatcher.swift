@@ -5,6 +5,36 @@ import Foundation
 /// 所有回调均在主线程执行，确保与 @MainActor 安全交互
 final class FileSystemWatcher: @unchecked Sendable {
 
+    enum Filter: Equatable {
+        case all
+        case directoryTree
+        case document(URL)
+
+        func accepts(path: String, flags: FSEventStreamEventFlags) -> Bool {
+            // 丢事件、根目录变化等情况必须回退到完整检查。
+            let rescan = UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped |
+                                kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged |
+                                kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount)
+            if flags & rescan != 0 { return true }
+            switch self {
+            case .all:
+                return true
+            case .directoryTree:
+                // 文件内容变化不改变树。创建、删除、重命名、隐藏属性和链接改指都保留。
+                let structure = UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved |
+                                       kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemInodeMetaMod |
+                                       kFSEventStreamEventFlagItemXattrMod | kFSEventStreamEventFlagItemIsSymlink)
+                return flags & structure != 0 || flags & UInt32(kFSEventStreamEventFlagItemModified) == 0
+            case .document(let target):
+                // 目录变动可能移动上级路径。文件使用路径末段兼容 /private、大小写和目录链接。
+                if flags & UInt32(kFSEventStreamEventFlagItemIsDir) != 0 { return true }
+                return (path as NSString).lastPathComponent.caseInsensitiveCompare(target.lastPathComponent) == .orderedSame
+            }
+        }
+    }
+
+    private var filter: Filter = .all
+
     /// 变化回调
     private var onChange: (@Sendable () -> Void)?
 
@@ -39,10 +69,10 @@ final class FileSystemWatcher: @unchecked Sendable {
         startWatching(urls: [url], onChange: onChange)
     }
 
-    func startWatching(urls: [URL], onChange: @escaping @Sendable () -> Void) {
+    func startWatching(urls: [URL], filter: Filter = .all, onChange: @escaping @Sendable () -> Void) {
         let urls = Set(urls.map { $0.standardizedFileURL })
         // 刷新未改变监控范围时保留 stream，避免重复重建和取消待处理事件。
-        if stream != nil, watchedURLs == urls {
+        if stream != nil, watchedURLs == urls, self.filter == filter {
             self.onChange = onChange
             return
         }
@@ -51,6 +81,7 @@ final class FileSystemWatcher: @unchecked Sendable {
         guard !urls.isEmpty else { return }
 
         self.onChange = onChange
+        self.filter = filter
         self.watchedURLs = urls
         self.isInvalidated = false
 
@@ -73,7 +104,14 @@ final class FileSystemWatcher: @unchecked Sendable {
                 let watcher = Unmanaged<FileSystemWatcher>.fromOpaque(info).takeUnretainedValue()
                 // 防止 stopWatching 后残余回调访问已失效的实例
                 guard !watcher.isInvalidated, watcher.stream == streamRef else { return }
-                watcher.handleEvent()
+                let paths = Unmanaged<NSArray>.fromOpaque(eventPaths).takeUnretainedValue()
+                for i in 0..<numEvents {
+                    guard let path = paths[i] as? String else { watcher.handleEvent(); return }
+                    if watcher.filter.accepts(path: path, flags: eventFlags[i]) {
+                        watcher.handleEvent()
+                        return
+                    }
+                }
             },
             &context,
             pathsToWatch,

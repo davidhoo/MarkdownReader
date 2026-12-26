@@ -6,12 +6,12 @@ public enum MarkdownHTMLService {
 
     static let logger = Logger(subsystem: "com.markdownreader.app.QuickLook", category: "MarkdownHTMLService")
 
-    public struct RenderResult {
+    public struct RenderResult: Sendable {
         public let html: String
         public let headings: [HeadingInfo]
     }
 
-    public struct HeadingInfo {
+    public struct HeadingInfo: Sendable {
         public let id: String
         public let level: Int
         public let title: String
@@ -70,6 +70,11 @@ public enum MarkdownHTMLService {
             html: formatter.result,
             headings: formatter.headings
         )
+    }
+
+    @concurrent
+    public static func renderForExport(_ markdown: String, baseURL: URL?) async -> RenderResult {
+        render(markdown, baseURL: baseURL)
     }
 
     public static func renderWithInlineImages(_ markdown: String, baseURL: URL? = nil) -> RenderResult {
@@ -202,8 +207,12 @@ public enum MarkdownHTMLService {
         var result = content
         result = stripYAMLFrontMatter(result)
 
-        var codeStore: [String] = []
-        result = protectCodeRegions(result, store: &codeStore)
+        // 输入可能本身含 NUL，不把用户写入的占位符当作本次生成的代码。
+        let marker = result.utf8.contains(0) ? UUID().uuidString : "CODE"
+        var blocks = CodeRegions(prefix: marker + "BLOCK_")
+        var spans = CodeRegions(prefix: marker + "INLINE_")
+        result = blocks.protect(result, using: fencedCode)
+        result = spans.protect(result, using: inlineCode)
 
         result = preprocessBlockMath(result)
         result = preprocessInlineDoubleMath(result)
@@ -214,58 +223,60 @@ public enum MarkdownHTMLService {
         result = preprocessSubscript(result)
         result = EmojiService.replaceEmojiShortcodes(result)
 
-        result = restoreCodeRegions(result, store: codeStore)
+        result = blocks.restore(spans.restore(result))
 
         return result
     }
 
     // MARK: - 代码区域保护
 
-    /// 将围栏代码块和行内代码替换为占位符，避免正则误伤内部内容
-    private static func protectCodeRegions(_ content: String, store: inout [String]) -> String {
-        var result = content
+    private static let fencedCode = try! NSRegularExpression(
+        pattern: #"(?m)(^`{3,}|^~{3,})[^\n]*\n[\s\S]*?\1[ \t]*$"#)
+    private static let inlineCode = try! NSRegularExpression(
+        pattern: #"(?<!`)(`+)(?!`)(.*?)(?<!`)(\1)(?!`)"#, options: .dotMatchesLineSeparators)
 
-        // 围栏代码块 ```...``` 或 ~~~...~~~
-        let fencedPattern = "(?m)(^`{3,}|^~{3,})[^\\n]*\\n[\\s\\S]*?\\1[ \\t]*$"
-        if let regex = try? NSRegularExpression(pattern: fencedPattern, options: []) {
-            let nsRange = NSRange(result.startIndex..., in: result)
-            let matches = regex.matches(in: result, options: [], range: nsRange)
-            // 从后向前替换，避免偏移问题
-            for match in matches.reversed() {
-                guard let range = Range(match.range, in: result) else { continue }
-                let placeholder = "\u{0000}CODEBLOCK_\(store.count)\u{0000}"
-                store.append(String(result[range]))
-                result.replaceSubrange(range, with: placeholder)
+    /// 在固定的 UTF-16 输入上匹配并顺序拼接，每一遍只读取一次各片段。
+    private struct CodeRegions {
+        let prefix: String
+        var originals: [String] = []
+
+        mutating func protect(_ input: String, using regex: NSRegularExpression) -> String {
+            Self.replacing(in: input, using: regex) { source, match in
+                let index = originals.count
+                originals.append(source.substring(with: match.range))
+                return "\u{0000}\(prefix)\(index)\u{0000}"
             }
         }
 
-        // 行内代码 `...`
-        let inlinePattern = "(?<!`)(`+)(?!`)(.*?)(?<!`)(\\1)(?!`)"
-        if let regex = try? NSRegularExpression(pattern: inlinePattern, options: [.dotMatchesLineSeparators]) {
-            let nsRange = NSRange(result.startIndex..., in: result)
-            let matches = regex.matches(in: result, options: [], range: nsRange)
-            for match in matches.reversed() {
-                guard let range = Range(match.range, in: result) else { continue }
-                let placeholder = "\u{0000}CODEINLINE_\(store.count)\u{0000}"
-                store.append(String(result[range]))
-                result.replaceSubrange(range, with: placeholder)
+        func restore(_ input: String) -> String {
+            guard !originals.isEmpty else { return input }
+            // prefix 仅由固定字符串和可选的 UUID 构成。
+            let regex = try! NSRegularExpression(pattern: #"\x00\#(prefix)([0-9]+)\x00"#)
+            return Self.replacing(in: input, using: regex) { source, match in
+                guard let index = Int(source.substring(with: match.range(at: 1))),
+                      originals.indices.contains(index) else { return source.substring(with: match.range) }
+                return originals[index]
             }
         }
 
-        return result
-    }
-
-    /// 将占位符还原为原始代码文本
-    private static func restoreCodeRegions(_ content: String, store: [String]) -> String {
-        var result = content
-        for (index, original) in store.enumerated() {
-            // 匹配 CODEBLOCK_ 和 CODEINLINE_ 两种占位符
-            for prefix in ["CODEBLOCK_", "CODEINLINE_"] {
-                let placeholder = "\u{0000}\(prefix)\(index)\u{0000}"
-                result = result.replacingOccurrences(of: placeholder, with: original)
+        private static func replacing(
+            in input: String, using regex: NSRegularExpression,
+            replacement: (NSString, NSTextCheckingResult) -> String
+        ) -> String {
+            let source = input as NSString
+            let matches = regex.matches(in: input, range: NSRange(location: 0, length: source.length))
+            guard !matches.isEmpty else { return input }
+            var output = ""
+            output.reserveCapacity(input.utf8.count)
+            var cursor = 0
+            for match in matches {
+                output += source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                output += replacement(source, match)
+                cursor = NSMaxRange(match.range)
             }
+            output += source.substring(from: cursor)
+            return output
         }
-        return result
     }
 
     // MARK: - 数学公式预处理

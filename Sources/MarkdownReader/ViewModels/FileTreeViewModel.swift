@@ -90,29 +90,27 @@ final class FileTreeViewModel {
         fileSystemWatcher.stopWatching()
 
         do {
-            let children = try await fileService.scanDirectory(
+            let snapshot = try await fileService.directorySnapshot(
                 directory,
                 showHiddenFiles: settings.showHiddenFiles,
                 showNonMarkdownFiles: settings.showNonMarkdownFiles,
                 markdownOnly: forcesMarkdownOnly
             )
             guard directoryGeneration == generation else { return }
-            isEmptyDirectory = !fileService.directoryContainsMarkdown(
-                directory,
-                showHiddenFiles: settings.showHiddenFiles
-            )
+            isEmptyDirectory = !snapshot.containsMarkdown
 
             // 根目录作为一级节点显示，子目录内容作为其 children
             let rootNode = FileNode(
                 name: directory.lastPathComponent,
                 path: directory,
                 isDirectory: true,
-                children: children
+                children: snapshot.nodes
             )
             nodes = [rootNode]
 
             // 默认展开根目录（显示第一级目录和文件）
             expandedDirs.insert(directory)
+            startWatching(snapshot.watchURLs)
         } catch {
             guard directoryGeneration == generation else { return }
             errorMessage = error.localizedDescription
@@ -120,9 +118,6 @@ final class FileTreeViewModel {
         }
 
         isLoading = false
-
-        // 开始监控目录变化
-        startWatching(directory)
     }
 
     /// 刷新目录树（由文件系统监控触发，不显示加载状态，保留展开和选中状态）
@@ -148,7 +143,7 @@ final class FileTreeViewModel {
         isRefreshing = true
 
         do {
-            let children = try await fileService.scanDirectory(
+            let snapshot = try await fileService.directorySnapshot(
                 dir,
                 showHiddenFiles: settings.showHiddenFiles,
                 showNonMarkdownFiles: settings.showNonMarkdownFiles,
@@ -160,12 +155,12 @@ final class FileTreeViewModel {
                 name: dir.lastPathComponent,
                 path: dir,
                 isDirectory: true,
-                children: children
+                children: snapshot.nodes
             )
             nodes = [rootNode]
 
             // 清理已不存在的展开目录
-            let allPaths = Set(collectAllPaths(from: nodes))
+            let allPaths = snapshot.paths
             expandedDirs = expandedDirs.intersection(allPaths)
             expandedDirs.insert(dir)
 
@@ -178,13 +173,10 @@ final class FileTreeViewModel {
                 selectedFileURL = nil
             }
 
-            isEmptyDirectory = !fileService.directoryContainsMarkdown(
-                dir,
-                showHiddenFiles: settings.showHiddenFiles
-            )
+            isEmptyDirectory = !snapshot.containsMarkdown
             errorMessage = nil
             // 链接新增、删除或改指后，以本次扫描得到的真实目录重建监控范围。
-            startWatching(dir)
+            startWatching(snapshot.watchURLs)
         } catch {
             guard directoryGeneration == generation else { return }
             // 刷新失败时不覆盖已有数据，仅记录错误
@@ -327,26 +319,13 @@ final class FileTreeViewModel {
     // MARK: - 文件监控
 
     /// 开始监控目录变化
-    private func startWatching(_ directory: URL) {
-        let urls = fileService.directoryWatchURLs(root: directory, nodes: nodes)
-        fileSystemWatcher.startWatching(urls: urls) { [weak self] in
+    private func startWatching(_ urls: [URL]) {
+        fileSystemWatcher.startWatching(urls: urls, filter: .directoryTree) { [weak self] in
             guard let self else { return }
             Task { @MainActor in
                 await self.refreshDirectory()
             }
         }
-    }
-
-    /// 收集所有节点路径（用于清理展开状态和选中状态）
-    private func collectAllPaths(from nodes: [FileNode]) -> [URL] {
-        var paths: [URL] = []
-        for node in nodes {
-            paths.append(node.path)
-            if let children = node.children {
-                paths.append(contentsOf: collectAllPaths(from: children))
-            }
-        }
-        return paths
     }
 
     // MARK: - 私有方法

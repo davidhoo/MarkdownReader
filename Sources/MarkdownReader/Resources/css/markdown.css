@@ -383,6 +383,14 @@ mark {
 .admonition-caution { border-left-color: var(--danger); background: var(--bg-subtle); }
 .admonition-important { border-left-color: var(--accent); background: var(--accent-soft); }
 
+::highlight(mr-search) {
+  background-color: rgba(255, 166, 0, 0.3);
+}
+
+::highlight(mr-current) {
+  background-color: rgba(255, 166, 0, 0.6);
+}
+
 .mr-search-highlight {
   background: rgba(255, 166, 0, 0.3);
   color: inherit;

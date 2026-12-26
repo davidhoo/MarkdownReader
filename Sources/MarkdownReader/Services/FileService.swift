@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import MarkdownReaderKit
 
 /// 文件系统服务，负责目录扫描和文件读取
 struct FileService: Sendable {
@@ -109,6 +110,38 @@ struct FileService: Sendable {
         return score >= 2
     }
 
+    struct DirectorySnapshot: Sendable {
+        let nodes: [FileNode]
+        let paths: Set<URL>
+        let containsMarkdown: Bool
+        let watchURLs: [URL]
+    }
+
+    /// 所有过滤模式都保留真正的 Markdown 文件。直接从已扫描的树派生状态，
+    /// 避免在主线程再次遍历磁盘，特别是完全不含 Markdown 的目录。
+    @concurrent
+    func directorySnapshot(
+        _ root: URL, showHiddenFiles: Bool, showNonMarkdownFiles: Bool, markdownOnly: Bool
+    ) async throws -> DirectorySnapshot {
+        let nodes = try await scanDirectory(root, showHiddenFiles: showHiddenFiles,
+                                            showNonMarkdownFiles: showNonMarkdownFiles, markdownOnly: markdownOnly)
+        var paths: Set<URL> = [root]
+        var containsMarkdown = false
+        func collect(_ items: [FileNode]) {
+            for node in items {
+                paths.insert(node.path)
+                if let children = node.children {
+                    collect(children)
+                } else if !containsMarkdown && Self.isKnownMarkdownExtension(node.path) {
+                    containsMarkdown = true
+                }
+            }
+        }
+        collect(nodes)
+        return DirectorySnapshot(nodes: nodes, paths: paths, containsMarkdown: containsMarkdown,
+                                 watchURLs: directoryWatchURLs(root: root, nodes: nodes))
+    }
+
     /// 扫描指定目录，返回文件树结构
     /// - Parameters:
     ///   - directory: 要扫描的目录 URL
@@ -150,7 +183,7 @@ struct FileService: Sendable {
         var nodes: [FileNode] = []
 
         for url in contents {
-            let name = (try? url.resourceValues(forKeys: [.nameKey]))?.name ?? url.lastPathComponent
+            let name = url.lastPathComponent
 
             if Self.isTraversableDirectory(url) {
                 let children = await childrenOfDirectory(
@@ -246,6 +279,18 @@ struct FileService: Sendable {
         return roots.map { URL(fileURLWithPath: $0, isDirectory: true) }
     }
 
+    /// 类型检测、初始大纲和显示内容共用一次读取。
+    @concurrent
+    func readDocument(at url: URL) async throws -> (text: String, plain: Bool, outline: [OutlineItem]) {
+        let ext = url.pathExtension.lowercased()
+        guard Self.treeDisplayExtensions.contains(ext) else {
+            throw FileError.unsupportedFileType(url.pathExtension)
+        }
+        let text = try await readFile(at: url)
+        let plain = ext == "txt" && !Self.detectMarkdownContent(text)
+        return (text, plain, OutlineService.parse(text))
+    }
+
     /// 读取文件内容
     /// - Parameter url: 文件 URL
     /// - Returns: 文件内容字符串
@@ -329,7 +374,7 @@ struct FileService: Sendable {
         let listingRoot = URL(fileURLWithPath: canonicalDirectoryPath(directory), isDirectory: true)
         let contents = try FileManager.default.contentsOfDirectory(
             at: listingRoot,
-            includingPropertiesForKeys: [.nameKey],
+            includingPropertiesForKeys: [],
             options: options
         )
         return contents.map { directory.appendingPathComponent($0.lastPathComponent) }
@@ -345,14 +390,14 @@ struct FileService: Sendable {
 
     /// 真实目录路径，用作环检测键。`realpath` 会同时消掉符号链接和 `/var`、`/private/var` 这类差异。
     private static func canonicalDirectoryPath(_ url: URL) -> String {
-        let fallback = url.resolvingSymlinksInPath().standardizedFileURL.path
+        func fallback() -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
         return url.withUnsafeFileSystemRepresentation { representation -> String in
-            guard let representation else { return fallback }
+            guard let representation else { return fallback() }
             var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-            guard realpath(representation, &buffer) != nil else { return fallback }
+            guard realpath(representation, &buffer) != nil else { return fallback() }
             let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
             let path = String(decoding: bytes, as: UTF8.self)
-            return path.isEmpty ? fallback : path
+            return path.isEmpty ? fallback() : path
         }
     }
 

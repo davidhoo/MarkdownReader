@@ -78,6 +78,7 @@ class MarkdownNavigationDecider: WebPage.NavigationDeciding {
 struct WebViewMarkdownView: View {
     let content: String
     let fileURL: URL?
+    var resourceSearchPaths: [URL]? = nil
     var contentPadding: CGFloat = 20
     var maxContentWidthFollowsWindow: Bool = false
     var scrollToSourceLineRequest: DocumentViewModel.SourceScrollRequest?
@@ -103,9 +104,9 @@ struct WebViewMarkdownView: View {
     /// 交接定位应用后以相同 UUID 回执。
     var onScrollTransferApplied: ((UUID) -> Void)?
     /// 采集当前视口顶部的源码滚动锚点（供模式切换采样）。
-  var captureSourceScrollAnchor: (@Sendable (SourceScrollAnchor) -> Void)?
+  var captureSourceScrollAnchor: (@MainActor @Sendable (SourceScrollAnchor) -> Void)?
   /// 切换触发的采样回调，带触发时 token。
-  var onRenderedAnchorTriggered: (@Sendable (SourceScrollAnchor, UUID) -> Void)?
+  var onRenderedAnchorTriggered: (@MainActor @Sendable (SourceScrollAnchor, UUID) -> Void)?
   /// 切换主动触发采样的请求 token。变化时立即执行一次 JS capture。
   var renderedCaptureRequest: UUID?
    /// 回归修复：本窗口命令目标（由 WindowSceneHost 注入）。视图直接在其上注册 zoom
@@ -147,7 +148,12 @@ struct WebViewMarkdownView: View {
     @State private var page = WebPage()
     @Binding var exportedPage: WebPage?
     @State private var scrollPosition = ScrollPosition(edge: .top)
-    @State private var scrollSyncTimer: Timer?
+    @State private var scrollSyncTask: Task<Void, Never>?
+    @State private var searchTask: Task<Void, Never>?
+    @State private var renderWorker = WebViewRenderWorker()
+    @State private var prepared: WebViewRenderWorker.Output?
+    @State private var awaitingContent = false
+    @State private var replacementCompleted: UInt?
     @State private var isConfigured = false
    @State private var pendingScrollToSourceLine: DocumentViewModel.SourceScrollRequest?
     @State private var pendingScrollTransfer: ScrollTransfer?
@@ -225,6 +231,21 @@ struct WebViewMarkdownView: View {
                 renderGeneration: renderScheduler.generation,
                 renderTaskBody: renderTaskBody
             ))
+            // 在最新视图上装配页面，以免异步解析期间的主题、语言、内边距变化被旧快照覆盖。
+            .onChange(of: prepared?.generation) { _, _ in
+                guard let output = prepared else { return }
+                prepared = nil
+                guard renderScheduler.accepts(output.generation) else { return }
+                applyPreparedRender(output)
+            }
+            .onChange(of: replacementCompleted) { _, generation in
+                guard let generation, renderScheduler.accepts(generation) else { return }
+                awaitingContent = false
+                applyPendingScroll()
+                if isFindBarVisible { updateSearchHighlight() }
+                exportedPage = page
+                onRenderGenerationCompleted?(generation)
+            }
             .modifier(OpenExternalLinksModifier())
     }
 
@@ -244,9 +265,8 @@ struct WebViewMarkdownView: View {
             })
     }
 
-    /// `.onAppear` 入口：导出 page、配置 WebPage、注册 zoom handler、同步内链 closure，并发起首次渲染请求。
+    /// `.onAppear` 入口：配置 WebPage、注册 zoom handler、同步内链 closure，并发起首次渲染请求。
     private func handleAppear() {
-        exportedPage = page
         configurePageIfNeeded()
         registerZoomHandler()
         syncLinkedFileHandler()
@@ -266,7 +286,7 @@ struct WebViewMarkdownView: View {
            // 非 Rendered 模式：隐藏 WebView 不得新建 pending 或执行 JavaScript。
            return
        }
-       if page.isLoading {
+       if page.isLoading || awaitingContent {
            pendingScrollToSourceLine = request
        } else {
            scrollToLineRequest(request)
@@ -288,7 +308,8 @@ struct WebViewMarkdownView: View {
             cancelScrollTransferWork()
             return
         }
-        if page.isLoading {
+        if page.isLoading || awaitingContent || lastAppliedRender?.contentVersion != contentVersion
+            || lastAppliedRender?.content != content {
             pendingScrollTransfer = transfer
         } else {
             applyScrollTransfer(transfer)
@@ -297,6 +318,7 @@ struct WebViewMarkdownView: View {
 
     /// 调用 JS bridge 定位到锚点位置，成功后以相同 UUID 回执；失败或超时触发 onScrollTransferFailed。
     private func cancelScrollTransferWork() {
+        pendingScrollTransfer = nil
         scrollTransferTask?.cancel()
         scrollTransferTask = nil
         scrollTransferTimeoutTask?.cancel()
@@ -381,29 +403,12 @@ struct WebViewMarkdownView: View {
     /// `pendingNoneCompletionGeneration`，二者可能属于不同世代；加载结束时各自校验
     /// `renderScheduler.accepts(gen)` 后报告——失效世代被忽略，最新世代补报完成。
     private func handleLoadingChange(_ isLoading: Bool) {
-       if !isLoading, let request = pendingScrollToSourceLine {
-           pendingScrollToSourceLine = nil
-           // 加载结束消费 pending 前验证：pending ID 仍是当前请求、当前为 Rendered
-           // 模式。请求被清空/替换或已离开 Rendered 时丢弃 pending，不执行旧定位。
-           if RenderedExplicitScrollRequestPolicy.shouldApplyPending(
-               pendingRequest: request,
-               currentRequest: scrollToSourceLineRequest,
-               isRenderedMode: isRenderedMode,
-               isLoading: false
-           ) {
-               scrollToLineRequest(request)
-           }
-       }
-       if !isLoading, let transfer = pendingScrollTransfer {
-           pendingScrollTransfer = nil
-           if transfer.contentVersion == contentVersion {
-               applyScrollTransfer(transfer)
-           }
-       }
-       if !isLoading && zoomLevel != 1.0 {
-            restoreZoom()
-        }
-        guard !isLoading else { return }
+        guard !awaitingContent, !isLoading else { return }
+        applyPendingScroll()
+        syncDocumentCopyButtonVisibility()
+        if isFindBarVisible { updateSearchHighlight() }
+        if zoomLevel != 1.0 { restoreZoom() }
+        scheduleScrollSync()
 
         if let loadGen = pendingLoadCompletionGeneration {
             pendingLoadCompletionGeneration = nil
@@ -417,6 +422,28 @@ struct WebViewMarkdownView: View {
                 checkReadinessAndReportCompletion(generation: noneGen)
             }
         }
+    }
+
+    private func applyPendingScroll() {
+       if let request = pendingScrollToSourceLine {
+           pendingScrollToSourceLine = nil
+           // 加载结束消费 pending 前验证：pending ID 仍是当前请求、当前为 Rendered
+           // 模式。请求被清空/替换或已离开 Rendered 时丢弃 pending，不执行旧定位。
+           if RenderedExplicitScrollRequestPolicy.shouldApplyPending(
+               pendingRequest: request,
+               currentRequest: scrollToSourceLineRequest,
+               isRenderedMode: isRenderedMode,
+               isLoading: false
+           ) {
+               scrollToLineRequest(request)
+           }
+       }
+       if let transfer = pendingScrollTransfer {
+           pendingScrollTransfer = nil
+           if isRenderedMode, transfer.id == scrollTransfer?.id, transfer.contentVersion == contentVersion {
+               applyScrollTransfer(transfer)
+           }
+       }
     }
 
     /// 在报告完成前执行渲染就绪校验，确认 CSS 生效且 MR 运行时完备；
@@ -441,6 +468,7 @@ struct WebViewMarkdownView: View {
                 switch status {
                 case .ready:
                     logger.info("Render generation \(generation) verified ready")
+                    exportedPage = page
                     onRenderGenerationCompleted?(generation)
                 case .notReady(let reason):
                     logger.error("Render generation \(generation) not ready: \(reason, privacy: .public)")
@@ -462,13 +490,17 @@ struct WebViewMarkdownView: View {
         let generation = renderScheduler.generation
         await Task.yield()
         guard !Task.isCancelled, renderScheduler.accepts(generation), isConfigured else { return }
-        applyLatestRender(generation: generation)
+        await applyLatestRender(generation: generation)
     }
 
     /// `.onDisappear` 清理：取消增量写入、失效世代、清理 zoom handler 与内链 closure。
     /// 清除两个 pending 完成世代，禁止已销毁页面回调 DetailView。
     private func handleDisappear() {
-        scrollSyncTimer?.invalidate()
+        scrollSyncTask?.cancel()
+        searchTask?.cancel()
+        exportedPage = nil
+        prepared = nil
+        awaitingContent = false
         contentReplacementTask?.cancel()
         contentReplacementTask = nil
         cancelScrollTransferWork()
@@ -481,7 +513,9 @@ struct WebViewMarkdownView: View {
 
     /// `isFindBarVisible` 变化：关闭时清除查找高亮，并同步渲染复制按钮显隐。
     private func handleFindBarVisibleChange(_ isVisible: Bool) {
-        if !isVisible {
+        if isVisible {
+            updateSearchHighlight()
+        } else {
             clearSearchHighlight()
         }
         syncDocumentCopyButtonVisibility()
@@ -494,6 +528,10 @@ struct WebViewMarkdownView: View {
     private func requestRender() -> UInt {
         contentReplacementTask?.cancel()
         contentReplacementTask = nil
+        scrollSyncTask?.cancel()
+        searchTask?.cancel()
+        exportedPage = nil
+        awaitingContent = true
         let generation = renderScheduler.request()
         onRenderRequested?(generation)
         return generation
@@ -503,6 +541,10 @@ struct WebViewMarkdownView: View {
     /// `.fileURL`/`.contentVersion` 始终请求（预热隐藏 WebView）；`.displayMode` 仅进入
     /// Rendered 请求。闸门否决时直接返回，不递增世代、不报告，隐藏 WebView 保持上次快照。
     private func requestRenderIfNeeded(change: WebViewRenderChange) {
+        if change == .displayMode {
+            scrollSyncTask?.cancel()
+            if !isRenderedMode { clearSearchHighlight() }
+        }
         guard WebViewRenderEligibility.shouldRequest(
             change: change, isRenderedMode: isRenderedMode
         ) else { return }
@@ -511,7 +553,7 @@ struct WebViewMarkdownView: View {
 
     /// 对当前输入构造最终快照，按策略执行唯一渲染动作。
     /// 必须在 `.task(id:)` 的 `Task.yield()` 之后调用，确保读到的是同一轮状态收敛后的值。
-    private func applyLatestRender(generation: UInt) {
+    private func applyLatestRender(generation: UInt) async {
         let next = WebViewRenderSnapshot(
             fileURL: fileURL,
             content: content,
@@ -519,21 +561,31 @@ struct WebViewMarkdownView: View {
             diagramEngine: diagramEngine
         )
 
-        switch WebViewRenderPolicy.action(previous: lastAppliedRender, next: next) {
-        case .none:
-            // 快照无变化：页面已加载完成则立即报告该世代完成；仍在加载则暂存，
-            // 待 `page.isLoading` 变 false 时补报。否则 Raw→Rendered→Raw→Rendered
-            // （未修改）这类无内容变化的过渡会因等不到 complete 而永远卡住。
+        if WebViewRenderPolicy.action(previous: lastAppliedRender, next: next) == .none {
+            awaitingContent = false
+            if !page.isLoading {
+                applyPendingScroll()
+                if isFindBarVisible { updateSearchHighlight() }
+            }
             reportCompletionIfIdle(generation: generation)
             return
-        case .loadPage:
-            contentReplacementTask?.cancel()
-            contentReplacementTask = nil
-            lastAppliedRender = next
-            loadContent(next, generation: generation)
-        case .replaceContent:
-            lastAppliedRender = next
-            replaceContent(next, generation: generation)
+        }
+        guard let output = await renderWorker.prepare(next, generation: generation),
+              !Task.isCancelled, renderScheduler.accepts(generation) else { return }
+        prepared = output
+    }
+
+    private func applyPreparedRender(_ output: WebViewRenderWorker.Output) {
+        let action = WebViewRenderPolicy.action(previous: lastAppliedRender, next: output.snapshot)
+        if action == .loadPage || page.isLoading || WebViewRuntimePolicy.action(
+            current: loadedRuntimeRequirements, next: output.requirements
+        ) == .loadPage {
+            awaitingContent = false
+            lastAppliedRender = output.snapshot
+            loadPage(output.snapshot, renderResult: output.result,
+                     runtimeRequirements: output.requirements, generation: output.generation)
+        } else {
+            replaceContent(output)
         }
     }
 
@@ -554,14 +606,14 @@ struct WebViewMarkdownView: View {
         navigationDecider.onOpenLinkedMarkdownFile = onOpenLinkedMarkdownFile
     }
 
-    /// 仅创建并配置 `WebPage`、导出引用、注入 navigation decider；不直接加载内容。
+    /// 仅创建并配置 `WebPage`、注入 navigation decider。页面就绪后才交给 PDF 导出。
     /// 首次配置后内容加载由 `requestRender()` → `.task(id:)` → `applyLatestRender` 统一调度。
     private func configurePageIfNeeded() {
         guard !isConfigured else { return }
         isConfigured = true
 
         let scheme = URLScheme("mr")!
-        let handler = MarkdownURLSchemeHandler(baseURL: fileURL?.deletingLastPathComponent())
+        let handler = MarkdownURLSchemeHandler(baseURL: fileURL?.deletingLastPathComponent(), resourceSearchPaths: resourceSearchPaths)
         var configuration = WebPage.Configuration()
         configuration.urlSchemeHandlers[scheme] = handler
 
@@ -570,14 +622,6 @@ struct WebViewMarkdownView: View {
             configuration: configuration,
             navigationDecider: navigationDecider
         )
-        exportedPage = page
-    }
-
-    private func loadContent(_ snapshot: WebViewRenderSnapshot, generation: UInt) {
-        let baseURL = snapshot.fileURL?.deletingLastPathComponent()
-        let renderResult = MarkdownHTMLService.render(snapshot.content, baseURL: baseURL)
-        let runtimeRequirements = MarkdownHTMLService.MarkdownRuntimeRequirements.detect(in: renderResult)
-        loadPage(snapshot, renderResult: renderResult, runtimeRequirements: runtimeRequirements, generation: generation)
     }
 
     /// 用已完成的单次 `RenderResult` 与检测到的运行时需求整页装配。不再次调用 `render`。
@@ -627,9 +671,6 @@ struct WebViewMarkdownView: View {
         pendingLoadCompletionGeneration = generation
         _ = page.load(html: html, baseURL: effectiveBaseURL)
 
-        // 页面加载后同步查找栏显隐（查找栏打开期间渲染按钮隐藏）。
-        syncDocumentCopyButtonVisibility()
-
         if let request = scrollToSourceLineRequest, isRenderedMode {
             pendingScrollToSourceLine = request
             let capturedRequest = request
@@ -649,35 +690,23 @@ struct WebViewMarkdownView: View {
         }
     }
 
-    private func replaceContent(_ snapshot: WebViewRenderSnapshot, generation: UInt) {
-        let baseURL = snapshot.fileURL?.deletingLastPathComponent()
-        let renderResult = MarkdownHTMLService.render(snapshot.content, baseURL: baseURL)
-
-        // 单次解析后即检测需求：与已加载需求比较，变化则复用该 RenderResult 整页加载，
-        // 不调用 MR.replaceContent，也不创建 contentReplacementTask，且不重复解析 Markdown。
-        let requirements = MarkdownHTMLService.MarkdownRuntimeRequirements.detect(in: renderResult)
-        if WebViewRuntimePolicy.action(
-            current: loadedRuntimeRequirements,
-            next: requirements
-        ) == .loadPage {
-            loadPage(snapshot, renderResult: renderResult, runtimeRequirements: requirements, generation: generation)
-            return
-        }
-
-        let escapedHTML = renderResult.html.jsEscaped
-
+    private func replaceContent(_ output: WebViewRenderWorker.Output) {
+        let generation = output.generation
+        // 发起写入后旧页面不再可信。若被下一次请求打断，下一世代按整页加载恢复。
+        lastAppliedRender = nil
         contentReplacementTask?.cancel()
-        contentReplacementTask = Task { @MainActor [escapedHTML, generation, page] in
+        contentReplacementTask = Task { @MainActor [page] in
             guard !Task.isCancelled, renderScheduler.accepts(generation) else { return }
             // 仅当 `MR.replaceContent` 返回显式 true 且世代仍最新时才报告完成。
             // `WebPage.callJavaScript(_ functionBody:)` 把字符串当作 JS 函数体执行，
             // 不是表达式——必须用 `return` 才能把 Boolean 回执桥接回 Swift；裸表达式
             // `MR.replaceContent(...)` 会返回 nil，导致永不完成（这正是修复前的根因）。
             // `false`（未找到 #mr-content）、`nil`（桥接无值）、非 Boolean 桥接值
-            // 以及过期 generation 都不报告——避免过渡完成时用户看到旧渲染或空白
-            // （固定合同 3）。catch 不打印可见错误、不结束过渡，也不重试或 reload。
+            // 以及过期 generation 都不报告成功，避免过渡完成时用户看到旧渲染或空白。
             do {
-                let result = try await page.callJavaScript("return MR.replaceContent('\(escapedHTML)')")
+                let result = try await page.callJavaScript(
+                    "return MR.replaceContent(html)", arguments: ["html": output.result.html]
+                )
                 guard !Task.isCancelled, renderScheduler.accepts(generation) else {
                     logger.notice("replaceContent result ignored: task cancelled or generation \(generation) expired")
                     return
@@ -686,9 +715,10 @@ struct WebViewMarkdownView: View {
                     javaScriptResult: result,
                     isCurrentGeneration: true
                 ) {
-                    logger.info("replaceContent completed for generation \(generation)")
-                    onRenderGenerationCompleted?(generation)
+                    lastAppliedRender = output.snapshot
+                    replacementCompleted = generation
                 } else {
+                    awaitingContent = false
                     logger.error("replaceContent returned false/invalid for generation \(generation)")
                     onRenderGenerationFailed?(generation, "MR.replaceContent returned false")
                 }
@@ -697,6 +727,7 @@ struct WebViewMarkdownView: View {
                     logger.notice("replaceContent JS error ignored: task cancelled or generation \(generation) expired")
                     return
                 }
+                awaitingContent = false
                 logger.error("replaceContent JS error for generation \(generation): \(error.localizedDescription, privacy: .public)")
                 onRenderGenerationFailed?(generation, error.localizedDescription)
             }
@@ -759,27 +790,38 @@ struct WebViewMarkdownView: View {
     }
 
     private func updateSearchHighlight() {
-        guard isFindBarVisible else {
+        searchTask?.cancel()
+        guard isFindBarVisible, isRenderedMode, !searchQuery.isEmpty else {
             clearSearchHighlight()
             return
         }
-        let escapedQuery = searchQuery
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-            .replacingOccurrences(of: "\n", with: "\\n")
-        Task { @MainActor [escapedQuery] in
-            _ = try? await page.callJavaScript("MR.highlightSearch('\(escapedQuery)', \(searchCaseSensitive), \(searchWholeWord), \(searchCurrentIndex))")
+        guard !awaitingContent, !page.isLoading else { return }
+        searchTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard !Task.isCancelled else { return }
+            _ = try? await page.callJavaScript(
+                "MR.highlightSearch(query, sensitive, wholeWord, index)",
+                arguments: ["query": searchQuery, "sensitive": searchCaseSensitive,
+                            "wholeWord": searchWholeWord, "index": searchCurrentIndex]
+            )
+            if !Task.isCancelled { searchTask = nil }
         }
     }
 
     private func setSearchCurrent(_ index: Int) {
-        guard isFindBarVisible && !searchQuery.isEmpty else { return }
-        Task { @MainActor [index] in
-            _ = try? await page.callJavaScript("MR.setSearchCurrent(\(index))")
+        guard isRenderedMode, isFindBarVisible, !searchQuery.isEmpty else { return }
+        if searchTask != nil {
+            updateSearchHighlight()
+            return
+        }
+        Task { @MainActor in
+            _ = try? await page.callJavaScript("MR.setSearchCurrent(index)", arguments: ["index": index])
         }
     }
 
     private func clearSearchHighlight() {
+        searchTask?.cancel()
+        searchTask = nil
         Task { @MainActor in
             _ = try? await page.callJavaScript("MR.clearSearchHighlight()")
         }
@@ -813,43 +855,33 @@ struct WebViewMarkdownView: View {
     }
 
     private func scheduleScrollSync() {
-        scrollSyncTimer?.invalidate()
-        scrollSyncTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { _ in
-            Task { @MainActor in
-                if let lineResult = try? await page.callJavaScript("MR.getTopVisibleLine()"),
-                   let lineNumber = lineResult as? Int,
-                   lineNumber >= 1 {
-                    onVisibleLineChanged?(SourceLine(oneBased: lineNumber))
-                }
-
-                guard let result = try? await page.callJavaScript("MR.getVisibleHeading()") else {
-                    onVisibleHeadingChanged?(nil)
-                    return
-                }
-                let dict = result as? [String: Any]
-                guard let id = dict?["id"] as? String,
-                      let level = dict?["level"] as? Int,
-                      let title = dict?["title"] as? String,
-                      let lineNumber = dict?["lineNumber"] as? Int else {
-                    onVisibleHeadingChanged?(nil)
-                    return
-                }
-               // JS 端无定位标题返回 lineNumber=0；构造 SourceLine 仅对正整数，否则 sourceLine=nil。
-               let sourceLine = lineNumber >= 1 ? SourceLine(oneBased: lineNumber) : nil
-               onVisibleHeadingChanged?(MarkdownHTMLService.HeadingInfo(id: id, level: level, title: title, sourceLine: sourceLine))
-
-               // 同时采集模式切换锚点，供 Rendered→Raw 切换使用。
-               let anchorResult = try? await page.callJavaScript("return MR.captureSourceScrollAnchor()")
-               if let anchorDict = anchorResult as? [String: Any],
-                  let sourcePosition = anchorDict["sourcePosition"] as? Double,
-                  let documentProgress = anchorDict["documentProgress"] as? Double,
-                  sourcePosition >= 1 {
-                   let anchor = SourceScrollAnchor(sourcePosition: sourcePosition, documentProgress: documentProgress)
-                   captureSourceScrollAnchor?(anchor)
-               }
-           }
-       }
-   }
+        scrollSyncTask?.cancel()
+        guard isRenderedMode, !awaitingContent, !page.isLoading else { return }
+        scrollSyncTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, !page.isLoading else { return }
+            let result = try? await page.callJavaScript(
+                "return {line: MR.getTopVisibleLine(), heading: MR.getVisibleHeading(), anchor: MR.captureSourceScrollAnchor()}"
+            )
+            guard !Task.isCancelled, let state = result as? [String: Any] else { return }
+            if let line = state["line"] as? Int, line > 0 {
+                onVisibleLineChanged?(SourceLine(oneBased: line))
+            }
+            if let heading = state["heading"] as? [String: Any],
+               let id = heading["id"] as? String, let level = heading["level"] as? Int,
+               let title = heading["title"] as? String, let line = heading["lineNumber"] as? Int {
+                onVisibleHeadingChanged?(.init(id: id, level: level, title: title,
+                                               sourceLine: line > 0 ? SourceLine(oneBased: line) : nil))
+            } else {
+                onVisibleHeadingChanged?(nil)
+            }
+            if let anchor = state["anchor"] as? [String: Any],
+               let position = anchor["sourcePosition"] as? Double, position >= 1,
+               let progress = anchor["documentProgress"] as? Double {
+                captureSourceScrollAnchor?(.init(sourcePosition: position, documentProgress: progress))
+            }
+        }
+    }
 
     // MARK: - 缩放
 
