@@ -7,9 +7,14 @@
 
 ## [Unreleased]
 
-### 发布流程
+### 已知遗留（后续处理）
 
-- 正式发布改由 GitHub Actions 自动构建、签名和验证，回下载核对 DMG、ZIP 并同步 Homebrew Tap。支持在 main 上只验证和在原标签上重试。
+- `ContentView.handleDeletedFileWithUnsavedChanges` 仍用 `NSAlert.runModal()`（应用级 modal，多窗口下阻塞所有窗口）；Save/SaveAs/ExportPDF 面板已改窗口级 sheet，但文件被外部删除的未保存确认 alert 尚未统一，待改为 `beginSheetModal(for: window)`
+- `FileTreeViewModel.moveItem` 的 NSOpenPanel 仍用 `runModal()`，多窗口下阻塞，待改窗口级 sheet
+- 菜单 nil target 禁用状态、PDF sheet 附着等需真实焦点环境的验证尚未覆盖（SwiftUI Commands 焦点读取无法用普通 XCTest 可靠覆盖），待补最小 UI harness
+- 双窗口/多目录/最小化/全屏/关闭最后窗口重开等人工回归矩阵未执行，需 GUI 环境验证
+
+## [2.4.14] - 2026-12-27
 
 ### 性能与修复
 
@@ -17,14 +22,16 @@
 - 源码行号和定位复用行首索引，阅读模式下暂停隐藏编辑器的语法高亮。修复滚动后大纲和阅读位置同步。
 - 查找改用 WebKit 原生高亮，合并连续输入，保留当前项导航和超宽代码块内的横向定位。
 - 减少大目录重复扫描、文件变更触发的无关刷新、⌘P 搜索和文本文件重复读取。浏览其他文件时释放干净文档的正文快照和空撤销管理器，保留未保存编辑及撤销、重做历史。
+- 拆解 `DocumentContentEventsModifier` 事件链并显式解析颜色对比度测试辅助逻辑，兼容 Xcode 26（macOS 26 runner）Swift 编译器类型推断。
 - [查看性能对比和回归记录](docs/performance-2.4.14.md)
 
-### 已知遗留（后续处理）
+### 发布流程
 
-- `ContentView.handleDeletedFileWithUnsavedChanges` 仍用 `NSAlert.runModal()`（应用级 modal，多窗口下阻塞所有窗口）；Save/SaveAs/ExportPDF 面板已改窗口级 sheet，但文件被外部删除的未保存确认 alert 尚未统一，待改为 `beginSheetModal(for: window)`
-- `FileTreeViewModel.moveItem` 的 NSOpenPanel 仍用 `runModal()`，多窗口下阻塞，待改窗口级 sheet
-- 菜单 nil target 禁用状态、PDF sheet 附着等需真实焦点环境的验证尚未覆盖（SwiftUI Commands 焦点读取无法用普通 XCTest 可靠覆盖），待补最小 UI harness
-- 双窗口/多目录/最小化/全屏/关闭最后窗口重开等人工回归矩阵未执行，需 GUI 环境验证
+- 正式发布改由 GitHub Actions 自动构建、签名和验证，回下载核对 DMG、ZIP 并同步 Homebrew Tap。支持在 main 上只验证和在原标签上重试。
+
+### 测试
+
+- GitHub Actions `main · Verify only`（run `51968424015`，提交 `b11d6ee`，macOS 26 arm64）通过：`swift test -c release --disable-automatic-resolution` 全部 387 个单元测试通过（0 失败，较 v2.4.13 的 368 个新增 19 个）；`scripts/tests/homebrew-cask-sync-test.sh` 40 项、`scripts/tests/release-test.sh`、`scripts/test-packaged-app.py` 6 项及签名/DMG/ZIP/Tap 访问校验全部通过。
 
 ## [2.4.13] - 2026-12-03
 
