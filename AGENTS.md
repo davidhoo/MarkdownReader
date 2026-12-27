@@ -95,6 +95,13 @@ Tests/
 └── MarkdownReaderTests/           # XCTest（~290），多窗口路由 / 渲染调度 / 源码锚点等
 ```
 
+## 分支与合并
+
+- 开发前执行 `git fetch origin main`，从最新的 `origin/main` 创建独立短期分支。禁止直接在 `main` 上开发、提交或推送。
+- 本地测试后推送开发分支并向 `main` 创建 PR。说明变更、影响范围、测试结果和风险。跟踪 `macOS PR validation`，失败时排查、修复并重新验证。
+- 合并前同步最新主线，解决审查对话，确认必需检查通过。仅使用 Squash Merge。未经用户明确授权，不合并 PR、不启用自动合并、不创建或推送正式版本标签。
+- 发版前核对目标提交已合入 `main`。分支命名、保护规则和发版步骤见 `docs/branching-strategy.md`。
+
 ## 构建与运行
 
 ```bash
@@ -116,8 +123,11 @@ swift test
 # 只验证，签名、打包和回归均在 GitHub Actions 运行
 gh workflow run release.yml --ref main -f publish=false
 
-# 正式发布，先提交对应 CHANGELOG 条目并推送 main
-git tag vX.Y.Z
+# 正式发布须先获得授权，将对应 CHANGELOG 条目通过 PR 合入 main
+git fetch origin main
+git log -1 --oneline origin/main
+# 确认该提交为发布目标后执行
+git tag vX.Y.Z origin/main
 git push origin vX.Y.Z
 # 详见 docs/homebrew-tap-maintenance.md：正式发版后必须更新 davidhoo/homebrew-markdownreader
 ```
