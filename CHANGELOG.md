@@ -14,6 +14,16 @@
 - 菜单 nil target 禁用状态、PDF sheet 附着等需真实焦点环境的验证尚未覆盖（SwiftUI Commands 焦点读取无法用普通 XCTest 可靠覆盖），待补最小 UI harness
 - 双窗口/多目录/最小化/全屏/关闭最后窗口重开等人工回归矩阵未执行，需 GUI 环境验证
 
+## [2.4.15] - 2026-12-27
+
+### 修复
+
+- 修复渲染模式下复制到 Apple Mail 时表头、隔行底色和边框丢失的问题。整篇复制和选区复制保留正文宽度与行高，表格可随较窄的写信窗口收缩。
+
+### 测试
+
+- 本机 `swift test` 全部 389 个单元测试通过（0 失败，较 v2.4.14 的 387 个新增 `RenderedCopyTests` 2 个用例）；`scripts/tests/homebrew-cask-sync-test.sh` 40 项与 `scripts/tests/release-test.sh` 全部通过。
+
 ## [2.4.14] - 2026-12-27
 
 ### 性能与修复
