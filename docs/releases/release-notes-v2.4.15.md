@@ -10,7 +10,8 @@
 
 ## ✅ 测试
 
-- 本机 `swift test` 全部 389 个单元测试通过（0 失败，较 v2.4.14 的 387 个新增 `RenderedCopyTests` 2 个用例，覆盖主题色/表头/隔行/边框/行高/宽度保留、原页 DOM 与选区恢复、局部选区与输入框隔离）
+- 本机 `swift test` 全部 389 个单元测试通过（0 失败，较 v2.4.14 的 387 个新增 `RenderedCopyTests` 2 个用例；用例使用合成 `copy` 事件，不读写剪贴板，校验复制期间的临时内联样式、原页 DOM/选区恢复、局部选区与输入框隔离）
+- 本机通过 `WKWebView` + `NSPasteboard`（备份后还原）实测同文档真实剪贴板 `public.html` / `com.apple.webarchive` 输出：修复前 `var(--...)` 泄漏 34 处、`mr-copy-btn` 残留 1 处，修复后均为 0 处，`padding`、`border-collapse`、`font-weight` 均正常保留（未执行 Apple Mail 图形界面手工粘贴）
 - `scripts/tests/homebrew-cask-sync-test.sh` 40 项与 `scripts/tests/release-test.sh` 全部通过
 
 ## 🍺 Homebrew

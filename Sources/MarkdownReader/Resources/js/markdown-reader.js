@@ -575,6 +575,7 @@
       const range = selection.getRangeAt(0);
       if (!range.intersectsNode(content)) return;
       const root = range.commonAncestorContainer;
+      // 单文本节点选区由 WebKit 自动包成带计算颜色/字体/行底色的 span，无需改写块级元素。
       if (root.nodeType === Node.TEXT_NODE) return;
 
       // 先读完布局再统一写入，避免逐个单元格触发重排。
