@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-- `main` 分支为唯一开发线，版本号从 v2.0.0 起
+- `main` 是唯一长期开发分支，版本号从 v2.0.0 起
 - 渲染引擎：WebPage + cmark-gfm（Quick Look 使用 WKWebView）
 - 最低部署：macOS 26.0
 - Bundle ID：`com.markdownreader.app`
@@ -12,11 +12,18 @@
 
 ## 分支模型
 
-### 主线开发
+### 日常开发
 
-| 分支 | 用途 | 版本号 |
-|------|------|--------|
-| `main` | 唯一开发分支，所有功能开发和 bug 修复 | v2.x.x |
+1. 执行 `git fetch origin main`，从最新的 `origin/main` 创建短期分支，例如 `git switch -c fix/copy-theme origin/main --no-track`。按用途选用 `feat/`、`fix/`、`perf/`、`refactor/`、`docs/`、`ci/` 或 `release/` 前缀。
+2. 本地验证后推送开发分支，向 `main` 提交 PR，说明变更、影响范围、测试结果和风险。文档修改也走同一流程。
+3. [PR 工作流](../.github/workflows/ci.yml) 在 macOS 26 上运行发布和 Homebrew 脚本的本地模拟测试，并按 Package.resolved 编译和运行 Release 测试。它只申请仓库内容读取权限，不使用发布环境、证书或 Tap 密钥。
+4. 合并前同步最新的 `main`、解决所有审查对话，确认 GitHub Actions 的 `macOS PR validation` 通过。若更改此任务名，需要同步更新必需检查。早于工作流的 PR 需要先同步 `main` 再触发检查。
+5. 使用 Squash and merge，每个 PR 在主线上保留一个提交。当前单人维护，要求 0 份审批，维护者自行决定是否合并。合并后 GitHub 自动清理符合条件的仓库内开发分支。
+
+### 保护规则
+
+- `Protect main` 只匹配 `main`。要求通过 PR 合并，保持线性历史，禁止强推和删除，不设置绕过者。
+- `Protect release tags` 匹配 `v*.*.*`。允许创建版本标签，禁止移动或删除。发布修正使用新版本号。
 
 ### 归档分支
 
@@ -41,11 +48,13 @@ gh workflow run release.yml --ref main -f publish=false
 ### 正式发布
 
 1. 更新 `CHANGELOG.md`，使第一个编号条目为 `## [X.Y.Z] - YYYY-MM-DD`，正文非空。有 `docs/releases/release-notes-vX.Y.Z.md` 时优先用作发布说明。
-2. 提交代码和说明，推送 main。确认 HEAD 就是要发布的提交，再推送新标签。将下例的 X.Y.Z 换成实际版本。
+2. 将代码和说明通过 PR 合入 `main`。获得发版授权后，核对远端主线最新提交与计划发布的提交一致，再从该提交创建标签。不要给合并前的开发分支打标签。将下例的 X.Y.Z 换成实际版本。
 
 ```bash
-git push origin main
-git tag vX.Y.Z
+git fetch origin main
+git log -1 --oneline origin/main
+# 核对提交后执行
+git tag vX.Y.Z origin/main
 git push origin vX.Y.Z
 ```
 

@@ -1,0 +1,30 @@
+name: Pull request CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-validation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: macOS PR validation
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test release and Homebrew scripts with local fixtures
+        run: |
+          bash scripts/tests/homebrew-cask-sync-test.sh
+          bash scripts/tests/release-test.sh
+
+      - name: Build and test in release configuration
+        run: swift test -c release --disable-automatic-resolution
