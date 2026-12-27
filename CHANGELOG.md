@@ -13,6 +13,7 @@
 - `FileTreeViewModel.moveItem` 的 NSOpenPanel 仍用 `runModal()`，多窗口下阻塞，待改窗口级 sheet
 - 菜单 nil target 禁用状态、PDF sheet 附着等需真实焦点环境的验证尚未覆盖（SwiftUI Commands 焦点读取无法用普通 XCTest 可靠覆盖），待补最小 UI harness
 - 双窗口/多目录/最小化/全屏/关闭最后窗口重开等人工回归矩阵未执行，需 GUI 环境验证
+- 渲染模式下复制含 `.admonition` 提示块的内容时，剪贴板 HTML 仍有 4 处 `var(--...)` 未展开（历史遗留，不在 v2.4.15 表格复制修复范围内）
 
 ## [2.4.15] - 2026-12-27
 
