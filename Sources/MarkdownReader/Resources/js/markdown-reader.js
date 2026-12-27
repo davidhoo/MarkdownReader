@@ -562,6 +562,93 @@
 
     // 内容区复制按钮相关状态
     _documentCopyTimer: null,
+    _restoreCopy: null,
+
+    // WebKit 会把 var(--…) 原样写入剪贴板，但 Mail 没有页面的主题和宽度容器。
+    // 只在复制期间展开选区样式，保留 WebKit 原生的 WebArchive、RTF、图片及纯文本。
+    prepareRenderedCopy(event) {
+      MR._restoreCopy?.();
+      const content = document.getElementById('mr-content');
+      const selection = window.getSelection();
+      if (!content || event.defaultPrevented || !selection.rangeCount || selection.isCollapsed ||
+          event.target.closest?.('textarea, input, [contenteditable]')) return;
+      const range = selection.getRangeAt(0);
+      if (!range.intersectsNode(content)) return;
+      const root = range.commonAncestorContainer;
+      if (root.nodeType === Node.TEXT_NODE) return;
+
+      // 先读完布局再统一写入，避免逐个单元格触发重排。
+      const scope = content.contains(root) ? root : content;
+      const width = getComputedStyle(content).width;
+      const targets = '#mr-content > *, h1, h2, h3, h4, h5, h6, a, pre, code, blockquote, del, mark, hr, table, tr, th, td, .mr-copy-btn';
+      const changes = [];
+      for (const el of [scope, ...scope.querySelectorAll(targets)]) {
+        if (el === content || !range.intersectsNode(el)) continue;
+        const values = MR.renderedCopyStyle(el, el.parentElement === content ? width : null);
+        changes.push({ el, original: el.getAttribute('style'), values });
+      }
+
+      // ⌘A 还会选中正文外的浮动按钮和带本地路径、原文的预览容器。
+      // 只裁掉越界的那一端，不把部分选区扩展到全文。
+      const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+      let clipped;
+      if (scope !== root) {
+        clipped = range.cloneRange();
+        if (!content.contains(range.startContainer)) clipped.setStart(content, 0);
+        if (!content.contains(range.endContainer)) clipped.setEnd(content, content.childNodes.length);
+        selection.removeAllRanges();
+        selection.addRange(clipped);
+      }
+
+      // 默认 copy 在监听器返回后执行。按钮路径可在 execCommand 返回时立即恢复。
+      const restore = () => {
+        clearTimeout(timer);
+        MR._restoreCopy = null;
+        for (const { el, original } of changes) {
+          // WebKit 延迟同步 el.style，直接 removeAttribute 可能留下 style=""。
+          el.setAttribute('style', original ?? '');
+          if (original === null) el.removeAttribute('style');
+        }
+        if (clipped && selection.rangeCount && selection.getRangeAt(0) === clipped) {
+          selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+        }
+      };
+      const timer = setTimeout(restore, 0);
+      MR._restoreCopy = restore;
+      for (const { el, values } of changes) Object.assign(el.style, values);
+    },
+
+    renderedCopyStyle(el, contentWidth) {
+      if (el.matches('.mr-copy-btn')) return { display: 'none' };
+      const css = getComputedStyle(el);
+      const values = { color: css.color, lineHeight: css.lineHeight };
+      if (parseFloat(contentWidth) > 0) values.maxWidth = contentWidth;
+      if (el.matches('h1, h2, h3, h4, h5, h6, pre, code')) {
+        values.fontFamily = css.fontFamily;
+        values.fontSize = css.fontSize;
+      }
+      if (el.matches('pre, code, blockquote, mark, hr, tr, th, td') && css.backgroundImage === 'none') {
+        values.background = css.backgroundColor;
+      }
+      if (el.matches('pre, code, blockquote, mark')) values.borderRadius = css.borderRadius;
+      if (el.matches('th, td, pre')) values.border = css.border;
+      if (el.matches('h1, h2')) values.borderBottom = css.borderBottom;
+      if (el.matches('blockquote')) values.borderLeft = css.borderLeft;
+      if (el.matches('tr')) values.borderTop = css.borderTop;
+      if (el.matches('table') && parseFloat(css.width) > 0) {
+        // WebKit 会将百分比 width 固化成像素。用 min/max 保持原宽，同时允许窄邮件缩小。
+        values.width = 'auto';
+        values.minWidth = values.maxWidth = 'min(100%, ' + css.width + ')';
+      }
+      if (el.matches('th, td')) {
+        // 部分富文本目标只保留单元格背景，透明单元格需带上所在行的底色。
+        if (values.background === 'rgba(0, 0, 0, 0)') {
+          values.background = getComputedStyle(el.parentElement).backgroundColor;
+        }
+        values.textAlign = css.textAlign;
+      }
+      return values;
+    },
 
     /// 复制渲染态富文本：临时选中 #mr-content 后走浏览器原生 copy 路径，
     /// 确保剪贴板效果等同页面内全选复制。finally 中无论成败都恢复原选区。
@@ -578,6 +665,7 @@
         selection.addRange(range);
         return document.execCommand('copy');
       } finally {
+        MR._restoreCopy?.();
         selection.removeAllRanges();
         oldRanges.forEach(oldRange => selection.addRange(oldRange));
       }
@@ -1015,6 +1103,7 @@
   };
 
   window.MR = MR;
+  document.addEventListener('copy', MR.prepareRenderedCopy);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', MR.init);
