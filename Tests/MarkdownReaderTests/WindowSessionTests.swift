@@ -19,6 +19,45 @@ final class WindowSessionTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(session.isBlank, "新建 session 必须初始为空白窗口")
     }
 
+    func testDefaultOutlineVisibilityPersistsAcrossSessions() throws {
+        let suite = "MarkdownReaderTests.outline.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        func newSession() -> WindowSession {
+            WindowSession(id: WindowID(), settings: SettingsModel(defaults: defaults))
+        }
+
+        let settings = SettingsModel(defaults: defaults)
+        XCTAssertFalse(newSession().appViewModel.isOutlineVisible)
+        settings.showOutlineByDefault = true
+        XCTAssertTrue(newSession().appViewModel.isOutlineVisible)
+        settings.showOutlineByDefault = false
+        XCTAssertFalse(newSession().appViewModel.isOutlineVisible)
+    }
+
+    func testManualOutlineToggleStaysInOneWindowAcrossFiles() async throws {
+        let suite = "MarkdownReaderTests.outline.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsModel(defaults: defaults, noteRecentDocument: { _ in })
+        settings.showOutlineByDefault = true
+        let first = WindowSession(id: WindowID(), settings: settings)
+        let second = WindowSession(id: WindowID(), settings: settings)
+
+        let a = try makeFile(named: "a.md", content: "# A")
+        let b = try makeFile(named: "b.md", content: "# B")
+        await first.openFile(a)
+        XCTAssertTrue(first.appViewModel.isOutlineVisible)
+        first.appViewModel.toggleOutline()
+        await first.openFile(b)
+
+        XCTAssertEqual(first.documentViewModel.currentFileURL, b)
+        XCTAssertFalse(first.appViewModel.isOutlineVisible)
+        XCTAssertTrue(second.appViewModel.isOutlineVisible)
+        XCTAssertTrue(settings.showOutlineByDefault)
+    }
+
     // MARK: - ViewModel 连接
 
     func testSessionWiresFileTreeToDocumentViewModel() {

@@ -47,6 +47,7 @@ final class SettingsModel {
 
     private enum Keys {
         static let defaultDisplayMode   = "com.markdownreader.defaultDisplayMode"
+        static let showOutlineByDefault = "com.markdownreader.showOutlineByDefault"
         static let reopenLastLocation   = "com.markdownreader.reopenLastLocation"
         static let showHiddenFiles      = "com.markdownreader.showHiddenFiles"
         static let showNonMarkdownFiles = "com.markdownreader.showNonMarkdownFiles"
@@ -95,6 +96,11 @@ final class SettingsModel {
     /// 默认显示模式（渲染 / 原文）
     var defaultDisplayMode: DisplayMode {
         didSet { defaults.set(defaultDisplayMode.rawValue, forKey: Keys.defaultDisplayMode) }
+    }
+
+    /// 新窗口的大纲初始状态。标题栏的手动切换仅影响当前窗口。
+    var showOutlineByDefault: Bool {
+        didSet { defaults.set(showOutlineByDefault, forKey: Keys.showOutlineByDefault) }
     }
 
     /// 启动时重新打开上次位置
@@ -435,6 +441,7 @@ final class SettingsModel {
         }
 
         self.defaultDisplayMode = DisplayMode(rawValue: defaults.string(forKey: Keys.defaultDisplayMode) ?? "") ?? .rendered
+        self.showOutlineByDefault = defaults.bool(forKey: Keys.showOutlineByDefault)
         self.languagePref = LanguagePref(rawValue: defaults.string(forKey: Keys.languagePref) ?? "") ?? .auto
         self.reopenLastLocation = defaults.object(forKey: Keys.reopenLastLocation) as? Bool ?? false
         self.showHiddenFiles = defaults.object(forKey: Keys.showHiddenFiles) as? Bool ?? false

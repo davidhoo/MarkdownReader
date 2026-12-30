@@ -26,6 +26,7 @@ public enum L10n {
         case settingsGeneralLanguageDesc
         case settingsGeneralDisplayTitle
         case settingsGeneralDisplayMode
+        case settingsGeneralShowOutlineByDefault
 
         // 设置 - 图表引擎
         case settingsGeneralDiagramEngineTitle
@@ -308,6 +309,7 @@ public enum L10n {
         .settingsGeneralLanguageDesc: "Choose the interface language. \"Auto\" follows your system.",
         .settingsGeneralDisplayTitle: "Display",
         .settingsGeneralDisplayMode: "Default display mode",
+        .settingsGeneralShowOutlineByDefault: "Show outline by default",
         .settingsGeneralDiagramEngineTitle: "Diagram engine",
         .settingsGeneralDiagramEngineDesc: "Mermaid.js keeps the current layout. Pele is faster and follows the app theme; node positions differ.",
         .diagramEngineMermaid: "Mermaid.js",
@@ -518,6 +520,7 @@ public enum L10n {
         .settingsGeneralLanguageDesc: "选择应用界面的语言。「自动检测」会跟随系统。",
         .settingsGeneralDisplayTitle: "显示",
         .settingsGeneralDisplayMode: "默认显示模式",
+        .settingsGeneralShowOutlineByDefault: "默认显示大纲",
         .settingsGeneralDiagramEngineTitle: "图表引擎",
         .settingsGeneralDiagramEngineDesc: "Mermaid.js 保持现有布局。Pele 更快，颜色跟随应用主题，节点位置会不同。",
         .diagramEngineMermaid: "Mermaid.js",
@@ -728,6 +731,7 @@ public enum L10n {
         .settingsGeneralLanguageDesc: "選擇應用介面的語言。「自動偵測」會跟隨系統。",
         .settingsGeneralDisplayTitle: "顯示",
         .settingsGeneralDisplayMode: "預設顯示模式",
+        .settingsGeneralShowOutlineByDefault: "預設顯示大綱",
         .settingsGeneralDiagramEngineTitle: "圖表引擎",
         .settingsGeneralDiagramEngineDesc: "Mermaid.js 維持現有版面。Pele 更快，顏色跟隨應用主題，節點位置會不同。",
         .diagramEngineMermaid: "Mermaid.js",

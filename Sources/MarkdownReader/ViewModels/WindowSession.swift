@@ -88,6 +88,7 @@ final class WindowSession {
         self.id = id
         self.settings = settings
         self.appViewModel = AppViewModel()
+        self.appViewModel.isOutlineVisible = settings.showOutlineByDefault
         self.fileTreeViewModel = FileTreeViewModel(settings: settings)
         self.documentViewModel = DocumentViewModel(settings: settings)
         self.commandPaletteViewModel = CommandPaletteViewModel()
