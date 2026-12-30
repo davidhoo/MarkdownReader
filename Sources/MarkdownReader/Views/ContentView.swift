@@ -653,6 +653,9 @@ private struct SettingsChangeModifier: ViewModifier {
         content
             .onChange(of: settings.showHiddenFiles) { _, _ in reloadFileTree() }
             .onChange(of: settings.showNonMarkdownFiles) { _, _ in reloadFileTree() }
+            .onChange(of: settings.showOutlineByDefault) { _, enabled in
+                appViewModel.isOutlineVisible = enabled
+            }
             .onChange(of: settings.openContainingDirectoryForSingleFile) { _, enabled in
                 appViewModel.applySingleFileSidebarTreeSetting(enabled: enabled)
             }

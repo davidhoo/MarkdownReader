@@ -535,13 +535,8 @@ struct DetailView: View {
     }
 
     private var outlineButtonColor: Color {
-        if appViewModel.isOutlineVisible {
-            return themeColors.accent
-        } else if documentViewModel.hasDocument {
-            return themeColors.fgSecondary
-        } else {
-            return themeColors.fgMuted
-        }
+        guard documentViewModel.hasDocument else { return themeColors.fgMuted }
+        return appViewModel.isOutlineVisible ? themeColors.accent : themeColors.fgSecondary
     }
 
     private var outlineSidebar: some View {

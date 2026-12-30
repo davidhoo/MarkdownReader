@@ -59,6 +59,11 @@ struct GeneralSettingsView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 200, alignment: .leading)
+
+                Toggle(
+                    L10n.tr(.settingsGeneralShowOutlineByDefault, language: language),
+                    isOn: $settings.showOutlineByDefault
+                )
             }
 
             SettingsDivider()
