@@ -15,9 +15,9 @@
 ### 日常开发
 
 1. 执行 `git fetch origin main`，从最新的 `origin/main` 创建短期分支，例如 `git switch -c fix/copy-theme origin/main --no-track`。按用途选用 `feat/`、`fix/`、`perf/`、`refactor/`、`docs/`、`ci/` 或 `release/` 前缀。
-2. 本地验证后推送开发分支，向 `main` 提交 PR，说明变更、影响范围、测试结果和风险。文档修改也走同一流程。
-3. [PR 工作流](../.github/workflows/ci.yml) 在 macOS 26 上运行发布和 Homebrew 脚本的本地模拟测试，并按 Package.resolved 编译和运行 Release 测试。它只申请仓库内容读取权限，不使用发布环境、证书或 Tap 密钥。
-4. 合并前同步最新的 `main`、解决所有审查对话，确认 GitHub Actions 的 `macOS PR validation` 通过。若更改此任务名，需要同步更新必需检查。早于工作流的 PR 需要先同步 `main` 再触发检查。
+2. 在本地 Mac 上运行 `swift test -c release --disable-automatic-resolution`，确认完整测试通过后推送开发分支，向 `main` 提交 PR，说明变更、影响范围、测试结果和风险。文档修改也走同一流程。
+3. [PR 工作流](../.github/workflows/ci.yml) 在 Linux 上检查 Swift 包清单、各目标的 Swift 语法与 Shell 语法，并用本地模拟数据测试发布和 Homebrew 脚本。它只申请仓库内容读取权限，不使用发布环境、证书或 Tap 密钥。语法检查无法验证类型和 macOS 框架调用，完整编译与测试由本地 Mac 和标签发布工作流执行。
+4. 合并前同步最新的 `main`、解决所有审查对话，确认 GitHub Actions 的 `Linux PR validation` 通过。若更改此任务名，需要同步更新必需检查。早于工作流的 PR 需要先同步 `main` 再触发检查。
 5. 使用 Squash and merge，每个 PR 在主线上保留一个提交。当前单人维护，要求 0 份审批，维护者自行决定是否合并。合并后 GitHub 自动清理符合条件的仓库内开发分支。
 
 ### 保护规则
@@ -37,7 +37,7 @@
 
 ### 试跑
 
-在 Actions 选择 `main`，保持 `publish` 关闭，或运行下列命令。
+常规发布只在推送版本标签时自动使用一次 macOS 运行器。需要单独验证签名、打包等发布环节时，可在 Actions 选择 `main`，保持 `publish` 关闭，或运行下列命令。
 
 ```bash
 gh workflow run release.yml --ref main -f publish=false

@@ -98,7 +98,7 @@ Tests/
 ## 分支与合并
 
 - 开发前执行 `git fetch origin main`，从最新的 `origin/main` 创建独立短期分支。禁止直接在 `main` 上开发、提交或推送。
-- 本地测试后推送开发分支并向 `main` 创建 PR。说明变更、影响范围、测试结果和风险。跟踪 `macOS PR validation`，失败时排查、修复并重新验证。
+- 在本地 Mac 上运行 `swift test -c release --disable-automatic-resolution`，完整测试通过后推送开发分支并向 `main` 创建 PR。说明变更、影响范围、测试结果和风险。跟踪 `Linux PR validation`，失败时排查、修复并重新验证。Linux 只检查包清单、Swift 与 Shell 语法并测试发布脚本，原生编译和完整测试由本机及标签发布工作流执行。
 - 合并前同步最新主线，解决审查对话，确认必需检查通过。仅使用 Squash Merge。未经用户明确授权，不合并 PR、不启用自动合并、不创建或推送正式版本标签。
 - 发版前核对目标提交已合入 `main`。分支命名、保护规则和发版步骤见 `docs/branching-strategy.md`。
 
@@ -120,7 +120,7 @@ swift test
 # 打包 DMG — arm64 only
 ./package.sh
 
-# 只验证，签名、打包和回归均在 GitHub Actions 运行
+# 可选的手动试跑，单独验证签名和打包时使用，常规发版无需提前运行
 gh workflow run release.yml --ref main -f publish=false
 
 # 正式发布须先获得授权，将对应 CHANGELOG 条目通过 PR 合入 main
