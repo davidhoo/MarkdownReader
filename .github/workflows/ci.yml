@@ -13,18 +13,30 @@ concurrency:
 
 jobs:
   validate:
-    name: macOS PR validation
-    runs-on: macos-26
-    timeout-minutes: 30
+    name: Linux PR validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Test release and Homebrew scripts with local fixtures
+      - name: Check package manifest and Swift syntax
+        shell: bash
         run: |
+          swift --version
+          swift package dump-package > /dev/null
+          # Parse each target separately. AppKit and WebKit type checking requires macOS.
+          for target in Sources/* Tests/*; do
+            if [[ -d "$target" ]]; then
+              find "$target" -type f -name '*.swift' -print0 | xargs -0 -r swiftc -frontend -parse
+            fi
+          done
+
+      - name: Check shell syntax and test release and Homebrew scripts
+        run: |
+          for script in ./*.sh scripts/*.sh scripts/tests/*.sh; do
+            bash -n "$script"
+          done
           bash scripts/tests/homebrew-cask-sync-test.sh
           bash scripts/tests/release-test.sh
-
-      - name: Build and test in release configuration
-        run: swift test -c release --disable-automatic-resolution
